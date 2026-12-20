@@ -1,23 +1,36 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Component, useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, BadgeCheck, Bell, BrainCircuit, Camera, Check,
+  Activity, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, BadgeCheck, BrainCircuit, Camera, Check,
   CheckCircle2, ChevronDown, CircleHelp, Clock3, CloudRain, Coins, Download, FileCheck2, FileImage,
   Filter, Fingerprint, Layers, Leaf, LoaderCircle, MapPin, Menu, Navigation, PackageCheck, Plus, QrCode, Recycle, RefreshCw,
-  Route, Scale, ShieldCheck, Sparkles, Trash2, Truck, Upload, X, Zap,
+  Route, Scale, ShieldCheck, Sparkles, Truck, Upload, X, Zap,
 } from "lucide-react";
 import { api } from "./api";
 import MapView from "./MapView";
 
-const NAV = [
-  { id: "overview", label: "Command center", icon: Activity },
-  { id: "fraud", label: "Fraud & audit", icon: AlertTriangle, alertBadge: true },
-  { id: "passports", label: "Waste passports", icon: PackageCheck },
-  { id: "report", label: "Report waste", icon: Camera },
-  { id: "collector", label: "Collector desk", icon: Truck, badge: "3" },
-  { id: "model", label: "AI model lab", icon: BrainCircuit },
-  { id: "taco", label: "TACO litter lab", icon: Layers },
-  { id: "ledger", label: "Trust ledger", icon: Fingerprint },
+const WORKFLOW_NAV = [
+  { id: "overview", food: "THALI", label: "Dashboard", fullForm: "Tracking, Hotspots, Analytics & Live Impact", icon: Activity },
+  { id: "report", food: "CHAI", label: "1. Report waste", fullForm: "Citizen Hazard & AI Intake", icon: Camera },
+  { id: "collector", food: "DOSA", label: "2. Collect & prove", fullForm: "Dispatch, Optimization & Site Acknowledgement", icon: Truck, badge: "open" },
+  { id: "fraud", food: "SAMOSA", label: "3. Audit claims", fullForm: "Suspicious Activity, Monitoring & Outcome Safety Audit", icon: AlertTriangle, alertBadge: true },
+  { id: "passports", food: "PANEER", label: "4. Waste passports", fullForm: "Passport Accounting, Net Environmental Exchange & Recovery", icon: PackageCheck },
 ];
+const TOOLS_NAV = [
+  { id: "model", food: "MOMOS", label: "AI classifier", fullForm: "MobileNetV2 Offline Model Output Scanner", icon: BrainCircuit },
+  { id: "taco", food: "TACO", label: "Litter detector", fullForm: "Trash Annotations in Context", icon: Layers },
+  { id: "ledger", food: "IDLI", label: "Trust ledger", fullForm: "Immutable Data Ledger & Integrity", icon: Fingerprint },
+];
+const ALL_NAV = [...WORKFLOW_NAV, ...TOOLS_NAV];
+const PAGE_GUIDES = {
+  overview: "See what is happening across Mumbai and jump straight into any step of the waste-to-recovery loop.",
+  report: "Step 1: Upload a waste photo (local AI classifies it offline), verify Mumbai coordinates, and submit.",
+  collector: "Step 2: Verify 'New' reports, plan the pickup route, then click 'Collect with proof' to log weight, GPS & cleanup photo.",
+  fraud: "Step 3: Review claims flagged for audit before funds release—or run the simulated Ghost-Pickup vs. Legitimate demo.",
+  passports: "Step 4: Track collected batches from street pickup to recycler and confirm final recovered weight.",
+  model: "Test the offline MobileNetV2 waste classifier locally with zero cloud API keys.",
+  taco: "Explore Trash Annotations in Context (TACO) ground-truth masks and run the local YOLO-seg litter detector.",
+  ledger: "Verify the tamper-evident SHA-256 audit log, run a tamper check, or generate report & bin QR codes.",
+};
 const categoryTone = { Plastic: "coral", Wet: "green", Dry: "blue", Hazardous: "violet", "E-waste": "teal" };
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
 
@@ -113,6 +126,36 @@ const REPORT_COPY = {
 
 function isAllowedImage(file) {
   return Boolean(file && ALLOWED_IMAGE_TYPES.has((file.type || "").toLowerCase()));
+}
+
+class PageErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidUpdate(prevProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="panel empty-state">
+          <AlertTriangle size={28} />
+          <strong>This view hit an unexpected error</strong>
+          <span>{this.state.error.message}</span>
+          <button type="button" className="button button-primary button-small" onClick={() => this.setState({ error: null })}>
+            Try again
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function App() {
@@ -325,67 +368,79 @@ function App() {
     finally { setBusy(""); }
   };
 
-  const pageTitle = NAV.find((item) => item.id === page)?.label || "Command center";
+  const currentNav = ALL_NAV.find((item) => item.id === page) || ALL_NAV[0];
+  const pageTitle = `${currentNav.food} · ${currentNav.label}`;
   const todayLabel = useMemo(
     () => new Date().toLocaleDateString("en-US", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).toUpperCase(),
     [],
+  );
+  const renderNavButton = ({ id, food, label, icon: Icon, badge, alertBadge }) => (
+    <button key={id} className={`nav-item ${page === id ? "active" : ""}`} onClick={() => { setPage(id); setMobileMenu(false); }}>
+      <Icon size={18} strokeWidth={1.9} />
+      <span className="nav-label-stack"><strong>{food}</strong><small>{label}</small></span>
+      {badge && openReports.length > 0 && <span className="nav-badge">{openReports.length}</span>}
+      {alertBadge && (stats?.audit_hold_count ?? 0) > 0 && <span className="nav-badge">{stats.audit_hold_count}</span>}
+    </button>
   );
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
         <div className="brand-lockup">
           <div className="brand-mark"><Leaf size={20} strokeWidth={2.6} /></div>
-          <div><div className="brand-name">swachh<span>chain</span></div><div className="brand-caption">SECURELOOP · MUMBAI</div></div>
+          <div><div className="brand-name">swachh<span>chain</span></div><div className="brand-caption">MUMBAI · PROOF OF OUTCOME</div></div>
           <button className="icon-button mobile-close" onClick={() => setMobileMenu(false)} aria-label="Close menu"><X size={18} /></button>
         </div>
-        <div className="city-select"><div className="city-avatar">M</div><div className="city-copy"><span>ACTIVE CITY</span><strong>Mumbai, MH</strong></div><ChevronDown size={15} /></div>
-        <div className="nav-caption">WORKSPACE</div>
-        <nav className="side-nav">
-          {NAV.map(({ id, label, icon: Icon, badge, alertBadge }) => (
-            <button key={id} className={`nav-item ${page === id ? "active" : ""}`} onClick={() => { setPage(id); setMobileMenu(false); }}>
-              <Icon size={18} strokeWidth={1.9} /><span>{label}</span>
-              {badge && <span className="nav-badge">{openReports.length || badge}</span>}
-              {alertBadge && (stats?.audit_hold_count ?? 0) > 0 && <span className="nav-badge">{stats.audit_hold_count}</span>}
-            </button>
-          ))}
-        </nav>
+        <div className="city-select"><div className="city-avatar">M</div><div className="city-copy"><span>ACTIVE CITY</span><strong>Mumbai, MH</strong></div></div>
+        <div className="nav-caption">WORKFLOW</div>
+        <nav className="side-nav">{WORKFLOW_NAV.map(renderNavButton)}</nav>
+        <div className="nav-caption" style={{ marginTop: "14px" }}>AI &amp; AUDIT TOOLS</div>
+        <nav className="side-nav">{TOOLS_NAV.map(renderNavButton)}</nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-impact"><div className="impact-top"><div className="impact-icon"><Leaf size={16} /></div><span>CIRCULAR IMPACT</span><ArrowUpRight size={14} /></div><strong>{stats?.diverted_kg ?? 0} <small>kg diverted</small></strong><div className="impact-foot"><span className="impact-dot" /> {stats?.co2_avoided_kg ?? 0} kg CO₂e avoided</div></div>
-          <button className="help-link" onClick={() => setPage("ledger")}><CircleHelp size={17} /> Audit &amp; verification <ArrowRight size={14} /></button>
-          <div className="profile-row"><div className="profile-avatar">MS</div><div className="profile-name"><strong>Meena Shah</strong><span>{stats?.citizen_level?.title || "Ward coordinator"}</span></div><button className="icon-button" aria-label="Profile options" onClick={() => setPage("overview")}><ChevronDown size={15} /></button></div>
+          <div className="sidebar-impact"><div className="impact-top"><div className="impact-icon"><Leaf size={16} /></div><span>VERIFIED IMPACT</span></div><strong>{stats?.total_recovered_kg ?? 0} <small>kg recovered</small></strong><div className="impact-foot"><span className="impact-dot" /> {stats?.co2_avoided_kg ?? 0} kg CO₂e avoided</div></div>
+          <div className="profile-row"><div className="profile-avatar">MS</div><div className="profile-name"><strong>Meena Shah</strong><span>{stats?.citizen_level?.title || "City coordinator"}</span></div></div>
         </div>
       </aside>
 
       <main className="main-area">
         <header className="topbar">
           <button className="icon-button menu-trigger" onClick={() => setMobileMenu(true)} aria-label="Open menu"><Menu size={20} /></button>
-          <div className="breadcrumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{pageTitle}</strong></div>
+          <div className="breadcrumb"><span>Mumbai</span><span className="crumb-slash">/</span><strong>{pageTitle}</strong></div>
           <div className="topbar-right">
-            <div className="live-indicator"><i /> SECURELOOP LIVE <span className="live-sim-tag">SIM FEED</span></div>
-            <div className="role-select"><span>Viewing as</span><select value={role} onChange={(event) => { const nextRole = event.target.value; setRole(nextRole); setPage(nextRole === "Citizen" ? "report" : nextRole === "Collector" ? "collector" : "overview"); }} aria-label="Choose view"><option>Municipal</option><option>Collector</option><option>Citizen</option></select><ChevronDown size={14} /></div>
-            <button className="notification-button" aria-label="Notifications"><Bell size={18} /><i /></button>
+            <div className="live-indicator"><i /> LOCAL AI + LEDGER LIVE</div>
+            <div className="role-select"><span>Role</span><select value={role} onChange={(event) => {
+              const nextRole = event.target.value;
+              setRole(nextRole);
+              const target = { Citizen: "report", Collector: "collector", Auditor: "fraud", Facility: "passports" }[nextRole] || "overview";
+              setPage(target);
+            }} aria-label="Choose view"><option value="Municipal">Coordinator (All)</option><option value="Citizen">Citizen (Report)</option><option value="Collector">Collector (Pickups)</option><option value="Auditor">Auditor (Fraud)</option><option value="Facility">Facility (Passports)</option></select><ChevronDown size={14} /></div>
             <div className="top-avatar">MS</div>
           </div>
         </header>
 
         <div className="page-content">
           <div className="page-heading">
-            <div><div className="eyebrow"><span className="eyebrow-line" /> {todayLabel} <span className="weather">· &nbsp;☀ 28°C</span></div><h1>{page === "overview" ? "Good morning, Meena" : pageTitle}<span className="heading-sparkle">✳</span></h1><p>{page === "overview" ? "Here’s what’s happening across your city today." : page === "report" ? "Spot waste. Snap it. Help your neighbourhood stay clean." : page === "collector" ? "Verify pickups and keep every handover accountable." : page === "model" ? "Run your own waste classifier locally—no cloud AI or API key." : page === "taco" ? "Explore TACO’s real ground-truth litter instances and segmentation masks." : "A transparent, tamper-evident history of every handover."}</p></div>
+            <div>
+              <div className="eyebrow"><span className="eyebrow-line" /> {todayLabel}</div>
+              <h1>{currentNav.food} <span className="fullform-pill">{currentNav.fullForm}</span></h1>
+              <p>{PAGE_GUIDES[page]}</p>
+            </div>
             <div className="heading-actions"><button className="button button-quiet" onClick={refresh}><RefreshCw size={15} className={loading ? "spin" : ""} /> Refresh</button>{page === "overview" && <button className="button button-primary" aria-label="New report" onClick={() => setPage("report")}><Plus size={17} /> New report</button>}</div>
           </div>
 
           {focusedReport && <div className="focus-banner"><QrCode size={18} /><span>{focusedFromQr ? "QR verification opened for " : "Inspecting report "}<strong>{focusedReport}</strong>.</span><button type="button" className="focus-open" onClick={() => openReportDetail(focusedReport, focusedFromQr)}>View proof</button><button onClick={() => { setFocusedReport(null); setFocusedFromQr(false); setDetailModal(null); window.history.replaceState({}, "", window.location.pathname); }} aria-label="Dismiss"><X size={16} /></button></div>}
 
-          {page === "overview" && <Overview reports={reports} stats={stats} route={route} openReports={openReports} sensors={sensorFeed?.bins || []} sensorFeed={sensorFeed} monsoon={monsoonData || stats?.monsoon} rainfallMm={rainfallMm} onRainfall={changeRainfall} onReportBin={reportOverflow} onOptimize={optimize} busy={busy} selectedId={focusedReport} onSelect={(id) => openReportDetail(id, false)} onNavigate={setPage} />}
+          <PageErrorBoundary resetKey={page}>
+          {page === "overview" && <Overview reports={reports} stats={stats} route={route} openReports={openReports} sensors={sensorFeed?.bins || []} sensorFeed={sensorFeed} monsoon={monsoonData || stats?.monsoon} rainfallMm={rainfallMm} onRainfall={changeRainfall} onOptimize={optimize} busy={busy} selectedId={focusedReport} onSelect={(id) => openReportDetail(id, false)} onNavigate={setPage} />}
           {page === "fraud" && <FraudAuditView fraudData={fraudData} demoResult={demoResult} onRunDemo={runJudgeDemo} onAudit={resolveAudit} onInspect={(id) => openReportDetail(id, false)} busy={busy} />}
           {page === "passports" && <WastePassportsView data={passportsData} onReceive={confirmFacility} onInspect={(id) => openReportDetail(id, false)} busy={busy} />}
           {page === "report" && <ReportForm initialDescription={binPrefill} onDone={async (result) => { const review = result.prediction.review_required; setBinPrefill(""); setNotice({ kind: "success", text: `${result.report.id} submitted · ${review ? "needs collector review" : `${result.prediction.category} detected locally`} · +${result.credits_earned} credits (+${result.pending_credits} on collection)` }); await refresh(); setPage("overview"); }} onError={(text) => setNotice({ kind: "error", text })} />}
           {page === "model" && <ModelLab modelInfo={modelInfo} onModelInfo={setModelInfo} onError={(text) => setNotice({ kind: "error", text })} onNavigate={setPage} />}
           {page === "taco" && <TacoLab onError={(text) => setNotice({ kind: "error", text })} />}
-          {page === "collector" && <CollectorDesk reports={openReports} sensors={sensorFeed?.bins || []} onUpdate={updateStatus} busy={busy} onOptimize={optimize} route={route} selectedId={focusedReport} onInspect={(id) => openReportDetail(id, false)} />}
+          {page === "collector" && <CollectorDesk reports={openReports} sensors={sensorFeed?.bins || []} sensorFeed={sensorFeed} onReportBin={reportOverflow} onUpdate={updateStatus} busy={busy} onOptimize={optimize} route={route} selectedId={focusedReport} onInspect={(id) => openReportDetail(id, false)} />}
           {page === "ledger" && <LedgerView ledger={ledger} tamper={tamper} onTamper={runTamperDemo} busy={busy} />}
+          </PageErrorBoundary>
         </div>
-        <footer className="footer"><span>© 2026 SwachhChain 2.0 · Proof-of-Outcome &amp; Municipal Fraud Intelligence</span><span><span className="footer-lock"><ShieldCheck size={13} /> SHA-256 secured</span><span className="footer-dot">·</span> OpenStreetMap</span></footer>
+        <footer className="footer"><span>© 2026 SwachhChain 2.0 · Mumbai Proof-of-Outcome Platform</span><span><span className="footer-lock"><ShieldCheck size={13} /> SHA-256 secured</span><span className="footer-dot">·</span> OpenStreetMap</span></footer>
       </main>
       {detailModal && <ReportDetailModal detail={detailModal} onConfirm={confirmCleanup} onDispute={disputeCleanup} busy={busy} onClose={() => setDetailModal(null)} />}
       {collectTarget && <CollectProofModal report={collectTarget} busy={busy === collectTarget.id} onSubmit={(fd) => submitCollectionProof(collectTarget, fd)} onClose={() => setCollectTarget(null)} />}
@@ -394,7 +449,7 @@ function App() {
   );
 }
 
-function Overview({ reports, stats, route, openReports, sensors, sensorFeed, monsoon, rainfallMm, onRainfall, onReportBin, onOptimize, busy, selectedId, onSelect, onNavigate }) {
+function Overview({ reports, stats, route, openReports, sensors, sensorFeed, monsoon, rainfallMm, onRainfall, onOptimize, busy, selectedId, onSelect, onNavigate }) {
   const [heatmapOn, setHeatmapOn] = useState(true);
   const [queueFilter, setQueueFilter] = useState("all");
   const totalReports = stats?.total_reports || 0;
@@ -416,24 +471,19 @@ function Overview({ reports, stats, route, openReports, sensors, sensorFeed, mon
     return `${item.color} ${start.toFixed(2)}% ${stopAt.toFixed(2)}%`;
   }).join(", ");
   const donutBackground = totalReports ? `conic-gradient(${donutStops})` : "#edf0eb";
-  const statusData = [
-    { label: "Awaiting pickup", key: "reported", tone: "progress-orange" },
-    { label: "Verified by team", key: "verified", tone: "progress-yellow" },
-    { label: "Collected", key: "collected", tone: "progress-green" },
-  ];
   const statsCards = [
-    { label: "Proof & Audit", value: stats?.audit_hold_count ?? 0, change: "Held for review", icon: AlertTriangle, tone: "peach", hint: "fraud & dispute triage" },
-    { label: "Waste Passports", value: `${stats?.total_recovered_kg ?? 0} kg`, change: `${stats?.passports_verified ?? 0} batches verified`, icon: PackageCheck, tone: "lime", hint: "facility-confirmed recovery" },
-    { label: "Successfully diverted", value: `${stats?.diversion_rate ?? 0}%`, change: `${stats?.co2_avoided_kg ?? 0} kg CO₂e`, icon: Leaf, tone: "mint", hint: `${stats?.diverted_kg ?? 0} kg diverted` },
-    { label: "Green credits", value: stats?.citizen_credits ?? "—", change: stats?.citizen_level?.title || "Eco Scout", icon: Coins, tone: "lavender", hint: `${stats?.verified_cleanups ?? 0} citizen confirmed` },
+    { label: "Open pickups", value: openReports.length, change: `${stats?.high_priority_open ?? 0} high priority`, icon: Clock3, tone: "peach", hint: `${sensorFeed?.pickup_count || 0} IoT bins due` },
+    { label: "Held for audit", value: stats?.audit_hold_count ?? 0, change: (stats?.audit_hold_count ?? 0) > 0 ? "Needs review" : "All clear", icon: AlertTriangle, tone: "lavender", hint: "fraud & dispute checks" },
+    { label: "Verified recovery", value: `${stats?.total_recovered_kg ?? 0} kg`, change: `${stats?.passports_verified ?? 0}/${stats?.passports_total ?? 0} batches`, icon: PackageCheck, tone: "lime", hint: `${stats?.co2_avoided_kg ?? 0} kg CO₂e saved` },
+    { label: "Citizen credits", value: stats?.citizen_credits ?? "—", change: stats?.citizen_level?.title || "Eco Scout", icon: Coins, tone: "mint", hint: `${stats?.verified_cleanups ?? 0} cleanups confirmed` },
   ];
   const filteredQueue = openReports
     .filter((r) => queueFilter === "all" || r.status === queueFilter)
     .sort((a, b) => (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1));
-  const displayReports = filteredQueue.slice(0, 4);
+  const displayReports = filteredQueue.slice(0, 5);
   const wardScores = stats?.ward_scores || [];
+  const wardScoreMap = Object.fromEntries(wardScores.map((w) => [w.ward, w.score]));
   const circularStreams = Object.entries(stats?.circular_streams || {});
-  const segregation = stats?.segregation_leaderboard || [];
   const monsoonWards = monsoon?.wards || [];
   const cycleFilter = () => setQueueFilter((cur) => (cur === "all" ? "reported" : cur === "reported" ? "verified" : "all"));
   const downloadCategoriesCsv = () => {
@@ -446,69 +496,63 @@ function Overview({ reports, stats, route, openReports, sensors, sensorFeed, mon
     link.click();
     URL.revokeObjectURL(url);
   };
+  const nextSteps = [
+    { step: "1", title: "CHAI · Report waste", desc: "Citizen Hazard & AI Intake — upload a waste photo.", cta: "Open CHAI", page: "report" },
+    { step: "2", title: "DOSA · Collect & prove", desc: `${openReports.length} open pickups waiting for Dispatch & Site Proof.`, cta: "Open DOSA", page: "collector", active: openReports.length > 0 },
+    { step: "3", title: "SAMOSA · Audit claims", desc: (stats?.audit_hold_count ?? 0) > 0 ? `${stats.audit_hold_count} claim(s) held in Safety Audit.` : "Run ghost-pickup vs. clean demo.", cta: "Open SAMOSA", page: "fraud", active: (stats?.audit_hold_count ?? 0) > 0 },
+    { step: "4", title: "PANEER · Verify recovery", desc: `${stats?.total_recovered_kg ?? 0} kg recovered across ${stats?.passports_verified ?? 0} batches.`, cta: "Open PANEER", page: "passports" },
+  ];
   return <>
-    <section className="secureloop-hero">
-      <div className="secureloop-hero-copy">
-        <div className="secureloop-theme-label"><ShieldCheck size={14} /> HACKATHON THEME · SECURELOOP</div>
-        <h2>Trust the proof.<br /><span>Optimize the work.</span></h2>
-        <p>SecureLoop bridges trust, efficiency and sustainability for India’s growth—connecting citizen evidence, efficient collection and measurable circular recovery for Swachh Bharat.</p>
-        <div className="secureloop-cycle"><span>REPORT</span><i>→</i><span>VERIFY</span><i>→</i><span>RECOVER</span><i>→</i><span>PROVE</span></div>
+    <section className="panel guide-strip">
+      <div className="guide-head">
+        <div><div className="section-kicker">START HERE · WHAT TO DO NEXT</div><h2>Follow the 4-step proof loop</h2></div>
+        <span className="guide-pill">Report → Collect → Audit → Recover</span>
       </div>
-      <div className="secureloop-pillars">
-        <div><div className="pillar-icon pillar-trust"><Fingerprint size={17} /></div><span>01 · TRUST</span><strong>SHA-256 chain<br />+ scan-to-verify QR</strong></div>
-        <div><div className="pillar-icon pillar-efficiency"><Route size={17} /></div><span>02 · EFFICIENCY</span><strong>Local AI triage<br />+ optimized pickups</strong></div>
-        <div><div className="pillar-icon pillar-sustainability"><Recycle size={17} /></div><span>03 · SUSTAINABILITY</span><strong>Recovery destinations<br />+ CO₂e impact</strong></div>
-      </div>
-    </section>
-    <section className="stats-grid">{statsCards.map(({ label, value, change, icon: Icon, tone, hint }) => <article className="stat-card" key={label}><div className="stat-card-top"><span>{label}</span><div className={`stat-icon ${tone}`}><Icon size={17} /></div></div><div className="stat-value">{value}</div><div className="stat-bottom"><span className={tone === "peach" ? "text-orange" : "text-positive"}>{change}</span><span>{hint}</span></div></article>)}</section>
-    <section className="overview-grid">
-      <article className="panel map-panel"><div className="panel-head"><div><div className="section-kicker">CITY PULSE <span className="pulse-dot" /></div><h2>Waste hotspots</h2><p>Live citizen reports &amp; spatial clusters across Mumbai</p></div><button className="button button-small button-quiet" onClick={onOptimize} disabled={busy === "route"}>{busy === "route" ? <LoaderCircle size={15} className="spin" /> : <Route size={15} />} Optimize route</button></div>
-        <div className="map-legend"><span><i className="legend-red" /> Needs pickup</span><span><i className="legend-amber" /> Verified</span><span><i className="legend-green" /> Collected</span><span><i className="legend-sensor" /> IoT bin</span><button type="button" className="map-control-label map-toggle-btn" onClick={() => setHeatmapOn((v) => !v)} aria-pressed={heatmapOn}>HEATMAP <span className={heatmapOn ? "toggle-on" : "toggle-off"}>{heatmapOn ? "ON" : "OFF"}</span></button></div>
-        <MapView reports={reports} sensors={sensors} route={route} clusters={stats?.clusters || []} heat={heatmapOn} selectedId={selectedId} onSelectReport={onSelect} className="overview-map" />
-        <div className="map-foot"><span><MapPin size={14} /> {reports.length} reports · {sensors.length} simulated bins · {stats?.clusters?.length ?? 0} clusters</span><button onClick={onOptimize}>View optimized route <ArrowRight size={14} /></button></div>
-      </article>
-      <article className="panel activity-panel"><div className="panel-head activity-heading"><div><div className="section-kicker">RISK-TRIAGED QUEUE <span className="count-pill">{filteredQueue.length}</span></div><h2>Pickup queue</h2><p>{queueFilter === "all" ? "Sorted by hazard & volume priority" : `Filtered: ${queueFilter}`}</p></div><button className="more-button" aria-label="Filter reports" title="Cycle queue filter" onClick={cycleFilter}><Filter size={17} /></button></div>
-        <div className="queue-list">{displayReports.map((report) => <div className={`queue-item ${report.status === "reported" ? "queue-priority" : ""} ${selectedId === report.id ? "queue-focused" : ""}`} key={report.id} onClick={() => onSelect(report.id)}><div className={`queue-category ${categoryTone[report.category] || "green"}`}>{shortCategory(report.category)}</div><div className="queue-detail"><div className="queue-title-line"><strong>{report.description || `${report.category} waste pickup`}</strong>{report.priority === "high" && <span className="priority-pill">HIGH</span>}<span className={`status-chip ${report.status}`}>{report.status === "reported" ? "New" : "Verified"}</span></div><div className="queue-meta"><span><MapPin size={12} /> {report.id}</span><i>·</i><span>{report.ward || "Ward G/North"}</span><i>·</i><span>{formatTime(report.created_at)}</span></div></div><button className="queue-arrow" onClick={(event) => { event.stopPropagation(); onSelect(report.id); }} aria-label={`Open ${report.id}`}><ArrowUpRight size={16} /></button></div>)}</div>
-        <button className="panel-bottom-link" onClick={() => onNavigate("collector")}>Open collector desk <ArrowRight size={15} /></button>
-      </article>
-    </section>
-    <section className="panel sensor-panel">
-      <div className="panel-head sensor-panel-head">
-        <div><div className="section-kicker">PFA IOT SIMULATOR · TELEMETRY LOOP <span className="pulse-dot" /></div><h2>Bin fill &amp; pickup signals</h2><p>{sensorFeed?.mode || "Simulated fill-level feed · no physical hardware connected"}</p></div>
-        <div className="sensor-feed-status"><span className="sensor-feed-dot" /> {sensorFeed?.hardware_connected ? "HARDWARE CONNECTED" : "SIMULATED FEED"}<small>{sensorFeed?.critical_count || 0} critical · {sensorFeed?.pickup_count || 0} route candidates</small></div>
-      </div>
-      <div className="sensor-grid">{sensors.map((bin) => <article className={`sensor-card sensor-${bin.status}`} key={bin.id}>
-        <div className="sensor-card-top"><div className={`sensor-bin-icon sensor-icon-${bin.status}`}><Trash2 size={16} /></div><span className={`sensor-state sensor-state-${bin.status}`}>{bin.status}</span></div>
-        <strong>{bin.id}</strong><small>{bin.ward}</small>
-        <div className="sensor-fill-row"><span>{bin.stream} stream</span><b>{Math.round(bin.fill_pct)}%</b></div>
-        <div className="sensor-fill-track"><i className={`sensor-fill-${bin.status}`} style={{ width: `${bin.fill_pct}%` }} /></div>
-        <button type="button" className="sensor-report-link" onClick={() => onReportBin(bin)}>{bin.pickup_required ? "Report overflow" : "Report bin issue"} <ArrowRight size={13} /></button>
-      </article>)}</div>
-    </section>
-    <section className="lower-grid">
-      <article className="panel chart-panel"><div className="panel-head chart-head"><div><div className="section-kicker">CIRCULAR RECOVERY</div><h2>Material diversion &amp; progress</h2></div><span className="period-select">{stats?.diverted_kg ?? 0} kg</span></div><div className="chart-summary"><strong>{stats?.collected_volume_l ?? 0} <small>L recovered</small></strong><span className="chart-growth"><CheckCircle2 size={12} /> {stats?.co2_avoided_kg ?? 0} kg CO₂e saved</span></div><div className="progress-list">{statusData.map((item) => { const count = stats?.status_counts?.[item.key] || 0; const width = totalReports ? Math.round(count * 100 / totalReports) : 0; return <div className="progress-row" key={item.key}><span>{item.label}</span><div className="progress-track"><i className={item.tone} style={{ width: `${width}%` }} /></div><strong>{count}</strong></div>; })}</div>{circularStreams.length > 0 && <div className="stream-pills">{circularStreams.map(([dest, cnt]) => <span key={dest}>{dest}: <strong>{cnt}</strong></span>)}</div>}</article>
-      <article className="panel category-panel"><div className="panel-head"><div><div className="section-kicker">WASTE COMPOSITION</div><h2>Reported categories</h2></div><button className="more-button" aria-label="Download category CSV" onClick={downloadCategoriesCsv}><Download size={16} /></button></div><div className="category-donut-wrap"><div className="category-donut" style={{ background: donutBackground }}><div><strong>{totalReports}</strong><span>reports</span></div></div><div className="category-legend">{categoryData.map(({ name, tone, count, percent }) => <div key={name}><span><i className={`dot-${tone}`} />{name}</span><strong>{count}<small> · {percent}%</small></strong></div>)}</div></div></article>
-    </section>
-    <section className="lower-grid secureloop-grid">
-      <article className="panel ward-panel"><div className="panel-head"><div><div className="section-kicker">SWACHH SURVEKSHAN · ULB VIEW</div><h2>Ward cleanliness scores</h2></div><span className="period-select">{wardScores.length} wards</span></div><div className="ward-list">{wardScores.map((w) => <div className="ward-row" key={w.ward}><span>{w.ward}</span><div className="progress-track"><i className="progress-green" style={{ width: `${w.score}%` }} /></div><strong>{w.score}%</strong></div>)}</div></article>
-      <article className="panel ward-panel"><div className="panel-head"><div><div className="section-kicker">SEGREGATION BEHAVIOUR INTELLIGENCE</div><h2>Consistency &amp; credits</h2></div><span className="period-select">Quality-scored</span></div><div className="leader-list">{segregation.map((entry, idx) => <div className="leader-row" key={entry.citizen}><span className="leader-rank">#{idx + 1}</span><strong>{entry.citizen}</strong><span className="consistency-pill">{entry.consistency_score}% sorting</span><span>{entry.points} pts</span></div>)}</div></article>
-    </section>
-    <section className="panel monsoon-panel">
-      <div className="panel-head monsoon-head">
-        <div><div className="section-kicker"><CloudRain size={12} /> PREDICTIVE OVERFLOW &amp; MONSOON RISK (MUMBAI)</div><h2>Drain blockage &amp; flood-risk intelligence</h2><p>{monsoon?.model_note || "Simulated rainfall + open Plastic/Wet drain sensitivity"}</p></div>
-        <label className="rainfall-slider"><span>Rainfall: <strong>{rainfallMm} mm/day</strong></span><input type="range" min="0" max="150" step="5" value={rainfallMm} onChange={(e) => onRainfall(Number(e.target.value))} /></label>
-      </div>
-      <div className="monsoon-grid">{monsoonWards.map((w) => (
-        <article className={`monsoon-card risk-${w.risk_level.toLowerCase()}`} key={w.ward}>
-          <div className="monsoon-card-top"><strong>{w.ward}</strong><span className={`risk-badge risk-badge-${w.risk_level.toLowerCase()}`}>{w.risk_level} · {w.risk_score}/100</span></div>
-          <small>{w.drain_zone}</small>
-          <div className="monsoon-meta"><span>{w.open_reports} open ({w.open_volume_l} L)</span><span>~{w.predicted_overflow_hours}h window</span></div>
-          <p>{w.recommended_action}</p>
-        </article>
+      <div className="guide-steps">{nextSteps.map((item) => (
+        <button key={item.step} type="button" className={`guide-step ${item.active ? "guide-step-active" : ""}`} onClick={() => onNavigate(item.page)}>
+          <div className="guide-step-top"><span className="guide-num">Step {item.step}</span><ArrowRight size={14} /></div>
+          <strong>{item.title}</strong>
+          <small>{item.desc}</small>
+          <span className="guide-cta">{item.cta}</span>
+        </button>
       ))}</div>
     </section>
-    {route && <div className="route-banner"><div className="route-banner-icon"><Navigation size={18} /></div><div><strong>Optimized pickup route ready</strong><span>{route.stop_ids?.length ?? route.report_ids.length} stops · {route.sensor_ids?.length || 0} bins · {route.distance_km} km · ~{route.duration_min} min · {route.fuel_saved_l} L fuel saved ({route.method})</span></div><span className="route-saving"><ArrowDownRight size={15} /> {route.savings_percent}%</span><button onClick={() => onNavigate("collector")}>Open route <ArrowRight size={15} /></button></div>}
-    <div className="source-note"><Sparkles size={14} /><span>SecureLoop closes citizen reporting, local CPU AI, circular recovery proof, and SHA-256 verification.</span></div>
+
+    <section className="stats-grid">{statsCards.map(({ label, value, change, icon: Icon, tone, hint }) => <article className="stat-card" key={label}><div className="stat-card-top"><span>{label}</span><div className={`stat-icon ${tone}`}><Icon size={17} /></div></div><div className="stat-value">{value}</div><div className="stat-bottom"><span className={tone === "peach" ? "text-orange" : "text-positive"}>{change}</span><span>{hint}</span></div></article>)}</section>
+
+    <section className="overview-grid">
+      <article className="panel map-panel"><div className="panel-head"><div><div className="section-kicker">MUMBAI HOTSPOTS <span className="pulse-dot" /></div><h2>Where waste needs pickup</h2><p>Click any dot to inspect proof, or optimize the collection order</p></div><button className="button button-small button-quiet" onClick={onOptimize} disabled={busy === "route"}>{busy === "route" ? <LoaderCircle size={15} className="spin" /> : <Route size={15} />} Optimize route</button></div>
+        <div className="map-legend"><span><i className="legend-red" /> Needs verify</span><span><i className="legend-amber" /> Verified</span><span><i className="legend-green" /> Collected</span><span><i className="legend-sensor" /> IoT bin</span><button type="button" className="map-control-label map-toggle-btn" onClick={() => setHeatmapOn((v) => !v)} aria-pressed={heatmapOn}>HEATMAP <span className={heatmapOn ? "toggle-on" : "toggle-off"}>{heatmapOn ? "ON" : "OFF"}</span></button></div>
+        <MapView reports={reports} sensors={sensors} route={route} clusters={stats?.clusters || []} heat={heatmapOn} selectedId={selectedId} onSelectReport={onSelect} className="overview-map" />
+        <div className="map-foot"><span><MapPin size={14} /> {reports.length} reports · {sensors.length} bins · {stats?.clusters?.length ?? 0} clusters</span><button onClick={onOptimize}>Plan Mumbai route <ArrowRight size={14} /></button></div>
+      </article>
+      <article className="panel activity-panel"><div className="panel-head activity-heading"><div><div className="section-kicker">NEXT PICKUPS <span className="count-pill">{filteredQueue.length}</span></div><h2>Priority action queue</h2><p>{queueFilter === "all" ? "Click any item to inspect or handle in Collector Desk" : `Showing: ${queueFilter}`}</p></div><button className="more-button" aria-label="Filter reports" title="Cycle queue filter" onClick={cycleFilter}><Filter size={17} /></button></div>
+        <div className="queue-list">{displayReports.map((report) => <div className={`queue-item ${report.status === "reported" ? "queue-priority" : ""} ${selectedId === report.id ? "queue-focused" : ""}`} key={report.id} onClick={() => onSelect(report.id)}><div className={`queue-category ${categoryTone[report.category] || "green"}`}>{shortCategory(report.category)}</div><div className="queue-detail"><div className="queue-title-line"><strong>{report.description || `${report.category} waste pickup`}</strong>{report.priority === "high" && <span className="priority-pill">HIGH</span>}<span className={`status-chip ${report.status}`}>{report.status === "reported" ? "Needs verify" : "Ready to collect"}</span></div><div className="queue-meta"><span><MapPin size={12} /> {report.id}</span><i>·</i><span>{report.ward || "Ward G/North"}</span><i>·</i><span>{formatTime(report.created_at)}</span></div></div><button className="queue-arrow" onClick={(event) => { event.stopPropagation(); onSelect(report.id); }} aria-label={`Open ${report.id}`}><ArrowUpRight size={16} /></button></div>)}</div>
+        <button className="panel-bottom-link" onClick={() => onNavigate("collector")}>Go to Step 2: Collector desk <ArrowRight size={15} /></button>
+      </article>
+    </section>
+
+    <section className="lower-grid">
+      <article className="panel category-panel">
+        <div className="panel-head"><div><div className="section-kicker">WASTE &amp; CIRCULAR RECOVERY</div><h2>What was reported &amp; where it went</h2></div><button className="more-button" aria-label="Download category CSV" onClick={downloadCategoriesCsv}><Download size={16} /></button></div>
+        <div className="category-donut-wrap"><div className="category-donut" style={{ background: donutBackground }}><div><strong>{totalReports}</strong><span>reports</span></div></div><div className="category-legend">{categoryData.map(({ name, tone, count, percent }) => <div key={name}><span><i className={`dot-${tone}`} />{name}</span><strong>{count}<small> · {percent}%</small></strong></div>)}</div></div>
+        {circularStreams.length > 0 && <div className="stream-pills">{circularStreams.map(([dest, cnt]) => <span key={dest}>{dest}: <strong>{cnt}</strong></span>)}</div>}
+      </article>
+      <article className="panel monsoon-compact-panel">
+        <div className="panel-head monsoon-head">
+          <div><div className="section-kicker"><CloudRain size={12} /> MUMBAI WARD &amp; MONSOON WATCH</div><h2>Drain-overflow risk by ward</h2></div>
+          <label className="rainfall-slider"><span>Rain: <strong>{rainfallMm} mm</strong></span><input type="range" min="0" max="150" step="5" value={rainfallMm} onChange={(e) => onRainfall(Number(e.target.value))} /></label>
+        </div>
+        <div className="ward-monsoon-list">{monsoonWards.map((w) => (
+          <div className="ward-monsoon-row" key={w.ward}>
+            <div><strong>{w.ward}</strong><small>{w.drain_zone} · {wardScoreMap[w.ward] ?? 0}% clean</small></div>
+            <div className="ward-monsoon-right"><span className={`risk-badge risk-badge-${w.risk_level.toLowerCase()}`}>{w.risk_level} ({w.risk_score})</span><small>{w.open_reports} open · ~{w.predicted_overflow_hours}h</small></div>
+          </div>
+        ))}</div>
+      </article>
+    </section>
+
+    {route && <div className="route-banner"><div className="route-banner-icon"><Navigation size={18} /></div><div><strong>Mumbai pickup route ready</strong><span>{route.stop_ids?.length ?? route.report_ids.length} stops · {route.distance_km} km · ~{route.duration_min} min · {route.fuel_saved_l} L fuel saved ({route.method})</span></div><span className="route-saving"><ArrowDownRight size={15} /> {route.savings_percent}%</span><button onClick={() => onNavigate("collector")}>Open route <ArrowRight size={15} /></button></div>}
   </>;
 }
 
@@ -569,10 +613,20 @@ function ReportForm({ initialDescription = "", onDone, onError }) {
       <div className="coord-inputs"><label className="field-wrap"><span className="field-label">Latitude</span><input type="number" step="any" min="-90" max="90" className="text-field" value={location.lat} onChange={(event) => setLocation((prev) => ({ ...prev, lat: event.target.value }))} /></label><label className="field-wrap"><span className="field-label">Longitude</span><input type="number" step="any" min="-180" max="180" className="text-field" value={location.lng} onChange={(event) => setLocation((prev) => ({ ...prev, lng: event.target.value }))} /></label></div>
       <div className="review-note"><ShieldCheck size={17} /><span><strong>{t.noteLead}</strong> {t.noteBody}</span></div>
       <div className="form-actions"><span><Coins size={16} /> <strong>{t.credits}</strong></span><button className="button button-primary submit-button" disabled={submitting}>{submitting ? <LoaderCircle className="spin" size={17} /> : <><FileCheck2 size={17} /> {t.submit}</>} {!submitting && <ArrowRight size={16} />}</button></div>
-    </form></div><aside className="report-aside"><div className="aside-illustration"><div className="illustration-orbit orbit-one" /><div className="illustration-orbit orbit-two" /><div className="illustration-leaf"><Leaf size={48} /></div><span className="float-chip chip-one"><Check size={13} /> Verified pickup</span><span className="float-chip chip-two">+10 <Coins size={13} /></span></div><div className="aside-copy"><div className="section-kicker">{t.asideKicker}</div><h3>{t.asideTitle} <em>{t.asideEm}</em></h3><p>{t.asideBody}</p></div><div className="aside-stat"><div><strong>+2 / +8</strong><span>two-step trust credits</span></div><div><strong>SHA-256</strong><span>tamper-evident proof</span></div></div><div className="privacy-copy"><ShieldCheck size={15} /> Your location is used only to coordinate cleanup.</div></aside></section>;
+    </form></div><aside className="report-aside report-guide-aside">
+      <div className="section-kicker">WHAT HAPPENS AFTER SUBMIT?</div>
+      <h3>3 steps from photo to proof</h3>
+      <div className="aside-steps">
+        <div><span>1</span><div><strong>Local AI classifies waste</strong><small>MobileNetV2 predicts Dry, E-waste, Plastic, or Wet offline and checks for duplicate photos.</small></div></div>
+        <div><span>2</span><div><strong>Collector verifies &amp; cleans</strong><small>A collector logs weight, GPS, after-cleanup photo, and recycling facility.</small></div></div>
+        <div><span>3</span><div><strong>Credits &amp; Waste Passport unlock</strong><small>You earn +2 pts now and +8 pts once verified collection passes audit checks.</small></div></div>
+      </div>
+      <div className="privacy-copy"><ShieldCheck size={15} /> Location is used only for pickup routing and geofence proof.</div>
+    </aside></section>;
 }
 
 function ModelLab({ modelInfo, onModelInfo, onError, onNavigate }) {
+  const [tab, setTab] = useState("classifier");
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState("");
   const [prediction, setPrediction] = useState(null);
@@ -619,6 +673,11 @@ function ModelLab({ modelInfo, onModelInfo, onError, onNavigate }) {
   const hasEwasteClass = activeClasses.includes("E-waste");
 
   return <div className="model-lab">
+    <div className="filter-tabs" style={{ marginBottom: "2px" }}>
+      <button className={tab === "classifier" ? "selected" : ""} onClick={() => setTab("classifier")}>Waste Classifier (MobileNetV2)</button>
+      <button className={tab === "taco" ? "selected" : ""} onClick={() => setTab("taco")}>TACO Litter Dataset &amp; Detector</button>
+    </div>
+    {tab === "taco" ? <TacoLab onError={onError} /> : <>
     <section className={`model-status-panel panel ${modelInfo?.ready ? "model-ready" : "model-missing"}`}>
       <div className="model-status-mark">{modelInfo?.ready ? <BrainCircuit size={22} /> : <CircleHelp size={22} />}</div>
       <div className="model-status-copy"><div className="section-kicker">{modelInfo?.ready ? "LOCAL MODEL READY" : "MODEL NEEDS SETUP"}</div><h2>{modelInfo?.name || "SwachhChain Waste Classifier"}</h2><p>{modelInfo?.ready ? modelInfo.model_loaded ? "Running locally. Uploaded lab photos are not saved as reports." : "Weights are ready offline; the first test initializes the CPU model. Lab photos are not saved." : modelInfo?.error || "Install the CPU PyTorch dependencies to enable local predictions."}</p></div>
@@ -646,6 +705,7 @@ function ModelLab({ modelInfo, onModelInfo, onError, onNavigate }) {
     </div>
     <section className="panel model-history-panel"><div className="panel-head"><div><div className="section-kicker">DEMO 03 · SESSION HISTORY</div><h2>Recent test runs</h2><p>Temporary browser session only. These test images are not uploaded to the report database.</p></div><button className="button button-outline" onClick={() => setHistory([])} disabled={!history.length}>Clear history</button></div>{history.length ? <div className="model-history-list">{history.map((item, index) => <div key={`${item.name}-${index}`}><div className={`queue-category ${categoryTone[item.category] || "violet"}`}>{item.category.slice(0, 2).toUpperCase()}</div><span className="history-filename">{item.name}</span><strong>{item.category}</strong><span>{Math.round(item.confidence * 100)}% confidence</span><span>{item.inference} ms</span><span className={item.review ? "history-review" : "history-pass"}>{item.review ? "Review" : "Passed gate"}</span></div>)}</div> : <div className="history-empty"><Activity size={17} /><span>Run the same or different photos to compare predictions here.</span></div>}</section>
     <div className="model-bottom-note"><ShieldCheck size={15} /><span>Submitting a citizen report also uses this local model. The model predicts a waste class; people verify reports and pickups.</span><button className="panel-bottom-link" onClick={() => onNavigate("report")}>Try report flow <ArrowRight size={14} /></button></div>
+    </>}
   </div>;
 }
 
@@ -777,20 +837,21 @@ function TacoLab({ onError }) {
         <section className="panel taco-taxonomy-panel"><div className="section-kicker">DEMO 02 · MATERIAL MAP</div><h2>Fine labels → recovery streams</h2><p>TACO’s granular litter taxonomy helps teams move from a field sighting to a useful cleanup and sorting plan.</p><div className="taco-group-list">{(summary?.mapped_groups || []).slice(0, 8).map((group) => <div key={group.name}><span><i style={{ background: tacoColor(group.name) }} />{group.name}</span><strong>{group.count.toLocaleString()}</strong></div>)}</div><div className="taco-taxonomy-note"><ShieldCheck size={14} /> Source labels stay visible; mapped labels are a planning aid, not model predictions.</div></section>
 
         <section className={`panel taco-model-panel ${detector?.available ? "taco-model-ready" : "taco-model-pending"}`}>
-          <div className="taco-model-head"><div><div className="section-kicker">DEMO 03 · LOCAL INSTANCE SEGMENTATION</div><h2>{detector?.available ? "Run your TACO detector" : "Train the TACO detector"}</h2></div><span className={`taco-model-status ${detector?.available ? "ready" : ""}`}>{detector?.available ? "WEIGHTS READY" : "WEIGHTS NEEDED"}</span></div>
-          <p>{detector?.available ? "Upload a new street photo. YOLO-seg runs locally and returns item masks, labels and confidence." : "This parent folder has annotations but no TACO detector weights. Train with the Kaggle guide, then add best.pt to enable local predictions."}</p>
-          <label className={`taco-upload ${preview ? "has-preview" : ""}`}>{preview ? <><img src={preview} alt="Local TACO detector input" /><span><FileImage size={13} /> {file?.name}</span></> : <><Upload size={18} /><strong>Choose a street-litter photo</strong><small>JPG, PNG or WEBP · stays on this API</small></>}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { chooseFile(event.target.files?.[0]); event.target.value = ""; }} /></label>
+          <div className="taco-model-head"><div><div className="section-kicker">DEMO 03 · LOCAL INSTANCE SEGMENTATION</div><h2>{detector?.available ? "Run your TACO detector" : detector?.weights_found ? "Install TACO runtime" : "Train the TACO detector"}</h2></div><span className={`taco-model-status ${detector?.available ? "ready" : ""}`}>{detector?.available ? "WEIGHTS READY" : detector?.weights_found ? "RUNTIME NEEDED" : "WEIGHTS NEEDED"}</span></div>
+          <p>{detector?.available ? "Upload a new street photo. YOLO-seg runs locally and returns item masks, labels and confidence." : detector?.weights_found ? "Trained weights (taco_litter_seg.pt) are present, but ultralytics is missing in backend/.venv. Install backend/requirements-taco.txt and restart FastAPI." : "This checkout has TACO annotations but no detector artifact. Restore the separately trained weights and install the optional local runtime to enable predictions."}</p>
+          {detector?.available && detector.test_metrics && <div className="taco-model-metrics"><span>Saved test mAP50 · boxes <b>{Math.round((detector.test_metrics["metrics/mAP50(B)"] || 0) * 100)}%</b></span><span>masks <b>{Math.round((detector.test_metrics["metrics/mAP50(M)"] || 0) * 100)}%</b></span></div>}
+          <label className={`model-upload ${preview ? "model-upload-preview" : ""}`}>
+            {preview ? <><img src={preview} alt="Local TACO detector input" /><span className="model-upload-overlay"><FileImage size={14} /> {file?.name} · tap to change</span></> : <><div className="upload-icon"><Upload size={20} /></div><strong>Choose a photo to test</strong><span>Image stays on your local API · max 8 MB</span></>}
+            <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={(event) => { chooseFile(event.target.files?.[0]); event.target.value = ""; }} />
+          </label>
           <button className="button button-primary taco-run-button" disabled={!detector?.available || !file || predicting} onClick={runDetection}>{predicting ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />} {predicting ? "Segmenting locally…" : "Run TACO detector"}</button>
           {prediction && <><TacoPredictionPreview imageUrl={preview} prediction={prediction} /><div className="taco-prediction-summary"><strong>{prediction.count} litter instances</strong><span>{prediction.inference_ms} ms · {prediction.source}</span>{prediction.detections.slice(0, 5).map((item, index) => <div key={`${item.class_name}-${index}`}><span>{item.class_name}</span><b>{Math.round(item.confidence * 100)}%</b></div>)}</div></>}
           {!detector?.available && <details className="taco-training-steps">
-            <summary>Train this detector on Kaggle · no model API key</summary>
+            <summary>Install the trained TACO artifacts</summary>
             <ol>
-              <li>Attach this project’s <code>annotations.json</code>, <code>map_10.csv</code> and <code>prepare_taco_yolo.py</code> as Kaggle inputs. Enable Internet and a GPU.</li>
-              <li>Run the converter to fetch TACO preview images and build image-level train/validation/test splits.</li>
-              <li>Train <code>yolo11n-seg.pt</code>, evaluate the held-out test set, then download <code>best.pt</code> and its class manifest.</li>
+              <li>Place <code>taco_litter_seg.pt</code> and <code>taco_litter_manifest.json</code> in <code>backend/models/</code>.</li>
+              <li>Install <code>backend/requirements-taco.txt</code> and restart FastAPI.</li>
             </ol>
-            <a className="taco-guide-link" href={`${api.base}/api/taco/guide`} target="_blank" rel="noreferrer">Read the complete Kaggle guide <ArrowRight size={13} /></a>
-            <a className="taco-guide-link" href="https://www.kaggle.com/" target="_blank" rel="noreferrer">Open Kaggle Notebook <ArrowRight size={13} /></a>
           </details>}
         </section>
       </aside>
@@ -800,13 +861,15 @@ function TacoLab({ onError }) {
   </div>;
 }
 
-function CollectorDesk({ reports, sensors = [], onUpdate, busy, onOptimize, route, selectedId, onInspect }) {
+function CollectorDesk({ reports, sensors = [], sensorFeed, onReportBin, onUpdate, busy, onOptimize, route, selectedId, onInspect }) {
   const [filter, setFilter] = useState("all");
   const [heatOn, setHeatOn] = useState(true);
   const visible = reports
     .filter((report) => filter === "all" || report.status === filter)
     .sort((a, b) => (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1));
-  return <div className="collector-layout"><section className="collector-main"><div className="collector-toolbar"><div className="filter-tabs">{[["all", "All open"], ["reported", "Needs pickup"], ["verified", "Verified"]].map(([id, label]) => <button key={id} className={filter === id ? "selected" : ""} onClick={() => setFilter(id)}>{label}<span>{id === "all" ? reports.length : reports.filter((item) => item.status === id).length}</span></button>)}</div><button className="button button-primary" onClick={onOptimize} disabled={busy === "route"}>{busy === "route" ? <LoaderCircle size={15} className="spin" /> : <Route size={15} />} Plan pickup route</button></div>
+  const dueBins = sensors.filter((bin) => bin.pickup_required);
+  return <div className="collector-layout"><section className="collector-main"><div className="collector-toolbar"><div className="filter-tabs">{[["all", "All open"], ["reported", "1. Needs verify"], ["verified", "2. Ready to collect"]].map(([id, label]) => <button key={id} className={filter === id ? "selected" : ""} onClick={() => setFilter(id)}>{label}<span>{id === "all" ? reports.length : reports.filter((item) => item.status === id).length}</span></button>)}</div><button className="button button-primary" onClick={onOptimize} disabled={busy === "route"}>{busy === "route" ? <LoaderCircle size={15} className="spin" /> : <Route size={15} />} Plan pickup route</button></div>
+    {dueBins.length > 0 && <div className="iot-strip"><span><strong>{dueBins.length} IoT bins &gt;80% full</strong> ({sensorFeed?.hardware_connected ? "live" : "simulated"}) included automatically in route planning:</span><div className="iot-strip-chips">{dueBins.map((bin) => <button key={bin.id} type="button" className="iot-chip" onClick={() => onReportBin(bin)}>{bin.id} · {Math.round(bin.fill_pct)}% → Report</button>)}</div></div>}
     {route && <div className="route-mini"><Navigation size={17} /><div><strong>{route.stop_ids?.length ?? route.report_ids.length} stops · {route.distance_km} km · ~{route.duration_min} min</strong><span>{route.sensor_ids?.length || 0} IoT bins · {route.fuel_saved_l} L fuel saved · {route.method}</span></div><span className="route-saving">{route.savings_percent}% saved</span></div>}
      <div className="collector-list">{visible.map((report) => <article className={`panel collector-card ${selectedId === report.id ? "queue-focused" : ""}`} key={report.id}><div className="collector-card-top"><div className={`queue-category ${categoryTone[report.category] || "green"}`}>{shortCategory(report.category)}</div><div className="collector-copy"><div className="collector-title"><strong>{report.description || `${report.category} waste reported`}</strong>{report.priority === "high" && <span className="priority-pill">HIGH</span>}<span className={`status-chip ${report.status}`}>{report.status === "reported" ? "Needs pickup" : "Verified"}</span></div><div className="queue-meta"><span>{report.id}</span><i>·</i><span>{report.ward || "Ward G/North"}</span><i>·</i><span>{formatTime(report.created_at)}</span><i>·</i><span>{report.citizen}</span></div><div className="collector-location"><MapPin size={13} /> {Number(report.lat).toFixed(4)}, {Number(report.lng).toFixed(4)} <span>·</span> {report.classification_source === "demo seed" ? "Seeded demo record" : report.classification_source}{report.confidence != null && <> · {Math.round(report.confidence * 100)}% confidence</>}</div></div><button className="icon-button" aria-label={`Open ${report.id}`} onClick={() => onInspect(report.id)}><ArrowUpRight size={17} /></button></div>{report.image_url && <img className="collector-photo" src={`${api.base}${report.image_url}`} alt="Reported waste" loading="lazy" />}<div className="collector-card-bottom"><span><Fingerprint size={14} /> Ledger linked · {report.id}</span><div>{report.status === "reported" ? <button className="button button-outline" disabled={busy === report.id} onClick={() => onUpdate(report, "verified")}>{busy === report.id ? <LoaderCircle size={15} className="spin" /> : <BadgeCheck size={15} />} Verify pickup</button> : <button className="button button-primary" disabled={busy === report.id} onClick={() => onUpdate(report, "collected")}>{busy === report.id ? <LoaderCircle size={15} className="spin" /> : <Camera size={15} />} Collect with proof</button>}</div></div></article>)}</div>
      {!visible.length && <div className="empty-state panel"><CheckCircle2 size={28} /><strong>All caught up</strong><span>No reports in this queue right now.</span></div>}</section><aside className="collector-map panel"><div className="panel-head"><div><div className="section-kicker">YOUR ZONE · IoT + CITIZENS</div><h2>G/North Ward route</h2></div><button className="more-button" aria-label="Toggle heatmap" title="Toggle heatmap" onClick={() => setHeatOn((v) => !v)}><Filter size={16} /></button></div><MapView reports={reports} sensors={sensors} route={route} heat={heatOn} selectedId={selectedId} onSelectReport={onInspect} className="collector-map-canvas" /><div className="collector-map-foot"><span><span className="pulse-dot" /> {reports.length} reports · {sensors.filter((bin) => bin.pickup_required).length} bin stops</span><span>Mumbai, MH</span></div></aside></div>;

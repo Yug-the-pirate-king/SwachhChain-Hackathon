@@ -150,9 +150,10 @@ class SwachhChainApiTests(unittest.TestCase):
         first = samples.json()["samples"][0]
         self.assertTrue(first["image_url"].startswith("https://img.tacodataset.org/"))
         self.assertTrue(first["annotations"][0]["bbox"])
-        guide = self.client.get("/api/taco/guide")
-        self.assertEqual(guide.status_code, 200)
-        self.assertIn("YOLO-seg", guide.text)
+        model_info = self.client.get("/api/taco/model-info")
+        self.assertEqual(model_info.status_code, 200)
+        self.assertEqual(model_info.json()["task"], "instance segmentation")
+        self.assertFalse(model_info.json()["api_key_required"])
 
     def test_swachhchain_2_0_fraud_passport_monsoon_and_dispute(self):
         # 1. Judge-facing ghost pickup simulation triggers explainable audit_hold

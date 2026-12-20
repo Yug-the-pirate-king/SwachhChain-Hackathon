@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import threading
 import time
 from io import BytesIO
@@ -38,6 +39,7 @@ class TacoLitterDetector:
             "model_loaded": self.model is not None,
             "task": "instance segmentation",
             "classes": manifest.get("class_names", []),
+            "test_metrics": manifest.get("test_metrics"),
             "source": "local YOLO-seg trained on TACO",
             "api_key_required": False,
             "weights_path": str(WEIGHTS_PATH.name),
@@ -48,13 +50,14 @@ class TacoLitterDetector:
             return
         if not WEIGHTS_PATH.is_file():
             raise FileNotFoundError(
-                f"TACO detector weights are not installed. Train on Kaggle and place best.pt at {WEIGHTS_PATH}."
+                f"TACO detector weights are not installed. Place taco_litter_seg.pt at {WEIGHTS_PATH}."
             )
         if importlib.util.find_spec("ultralytics") is None:
             raise RuntimeError("Install backend/requirements-taco.txt to enable local TACO inference.")
         with self._lock:
             if self.model is not None:
                 return
+            os.environ.setdefault("YOLO_CONFIG_DIR", str(ROOT / "data" / ".ultralytics"))
             from ultralytics import YOLO
 
             self.model = YOLO(str(WEIGHTS_PATH))

@@ -20,7 +20,7 @@ import qrcode
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
@@ -51,6 +51,7 @@ origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in origins if origin.strip()],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -631,14 +632,6 @@ def get_taco_samples(limit: int = Query(default=10, ge=1, le=24)) -> dict:
 @app.get("/api/taco/model-info")
 def get_taco_model_info() -> dict:
     return taco_detector.info()
-
-
-@app.get("/api/taco/guide")
-def get_taco_training_guide() -> FileResponse:
-    guide_path = ROOT.parent / "TACO_KAGGLE_GUIDE.md"
-    if not guide_path.is_file():
-        raise HTTPException(status_code=404, detail="TACO Kaggle guide is not bundled.")
-    return FileResponse(guide_path, media_type="text/markdown", filename="TACO_KAGGLE_GUIDE.md")
 
 
 @app.post("/api/taco/predict")

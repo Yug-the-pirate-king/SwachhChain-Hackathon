@@ -28,6 +28,6 @@ Open **AI model lab**:
 
 The repository contains the trained checkpoint and training code in the original EcoIntellect folder, but not its processed training images. TACO has annotations and downloader code, not a downloaded image corpus. The model lab therefore does not claim fresh training, a reproduced benchmark or current accuracy. If checkpoint metadata includes validation accuracy, the UI labels it as the saved validation result.
 
-For retraining on the intended Wet/Dry/Plastic/E-waste labels, prepare curated data and use `backend/train_kaggle.py` following [KAGGLE_TRAINING_GUIDE.md](KAGGLE_TRAINING_GUIDE.md). The older EcoIntellect training script targets `hazardous`, not `e-waste`. Do not relabel that class; evaluate a retrained checkpoint before claiming e-waste support.
+The bundled checkpoint remains the original Wet/Dry/Plastic/Hazardous model. The TACO litter-segmentation model is separate and uses TACO's mapped object labels. Do not treat either model's output as a claim that an image is definitely waste; the human verification step remains part of SecureLoop.
 
 `backend/requirements.txt` installs CPU PyTorch and TorchVision from the official CPU wheel index. After installation, the app and model run locally with no API credentials. Model runtime may exceed some free-host limits, so local laptop inference is the dependable hackathon demo setup.

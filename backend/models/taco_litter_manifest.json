@@ -1,0 +1,29 @@
+{
+  "class_names": [
+    "Bottle",
+    "Bottle cap",
+    "Can",
+    "Cigarette",
+    "Cup",
+    "Lid",
+    "Other",
+    "Plastic bag + wrapper",
+    "Pop tab",
+    "Straw"
+  ],
+  "framework": "ultralytics",
+  "task": "segment",
+  "dataset": "TACO",
+  "image_size": 640,
+  "test_metrics": {
+    "metrics/precision(B)": 0.44780450709752095,
+    "metrics/recall(B)": 0.23616715495792545,
+    "metrics/mAP50(B)": 0.19179298989455923,
+    "metrics/mAP50-95(B)": 0.13069514353124434,
+    "metrics/precision(M)": 0.44672952664909643,
+    "metrics/recall(M)": 0.23616715495792545,
+    "metrics/mAP50(M)": 0.18682717142659094,
+    "metrics/mAP50-95(M)": 0.10980763589122304,
+    "fitness": 0.2405027794224674
+  }
+}

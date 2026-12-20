@@ -1,2 +1,2 @@
-# Optional TACO instance-segmentation inference after Kaggle training.
+# Optional local runtime for the trained TACO segmentation weights.
 ultralytics>=8.3,<9

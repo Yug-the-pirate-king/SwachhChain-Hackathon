@@ -8,6 +8,8 @@ backend/__pycache__/
 backend/tests/__pycache__/
 backend/data/*.db
 backend/data/*.db-*
+backend/data/.ultralytics/
+backend/data/taco/.taco-preview-temp.jpg
 backend/uploads/*
 __pycache__/
 *.py[cod]
