@@ -18,15 +18,24 @@ from pathlib import Path
 
 import qrcode
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
 from classifier import classify_image, model_info
+from fraud_engine import (
+    compute_contractor_profiles,
+    compute_dhash,
+    evaluate_claim_risk,
+    find_near_duplicate,
+)
+from intelligence import compute_segregation_scores, predict_monsoon_risk
 from ledger import GENESIS_HASH, block_hash, verify_blocks
+from taco_detector import taco_detector
+from taco_data import taco_samples, taco_summary
 
 load_dotenv()
 ROOT = Path(__file__).resolve().parent
@@ -202,14 +211,42 @@ def init_db() -> None:
                 description TEXT NOT NULL DEFAULT '',
                 image_url TEXT,
                 image_sha256 TEXT,
+                image_dhash TEXT,
                 cleanup_image_url TEXT,
                 cleanup_image_sha256 TEXT,
+                cleanup_image_dhash TEXT,
                 recovery_destination TEXT,
+                claimed_kg REAL,
+                collector_lat REAL,
+                collector_lng REAL,
+                gps_distance_m REAL,
+                risk_score INTEGER NOT NULL DEFAULT 0,
+                risk_flags_json TEXT NOT NULL DEFAULT '[]',
+                audit_status TEXT NOT NULL DEFAULT 'clear',
+                dispute_count INTEGER NOT NULL DEFAULT 0,
+                dispute_reason TEXT NOT NULL DEFAULT '',
+                is_simulated INTEGER NOT NULL DEFAULT 0,
                 citizen_confirmed INTEGER NOT NULL DEFAULT 0,
                 ward TEXT NOT NULL DEFAULT 'Ward G/North · Dadar',
                 priority TEXT NOT NULL DEFAULT 'medium',
                 created_at TEXT NOT NULL,
                 collector TEXT
+            );
+            CREATE TABLE IF NOT EXISTS waste_passports (
+                passport_id TEXT PRIMARY KEY,
+                report_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                ward TEXT NOT NULL,
+                facility_name TEXT NOT NULL,
+                incoming_kg REAL NOT NULL,
+                outgoing_kg REAL,
+                processing_loss_pct REAL,
+                status TEXT NOT NULL,
+                verified_by TEXT,
+                facility_notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                received_at TEXT,
+                is_simulated INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS ledger (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -235,6 +272,18 @@ def init_db() -> None:
             "citizen_confirmed": "ALTER TABLE reports ADD COLUMN citizen_confirmed INTEGER NOT NULL DEFAULT 0",
             "ward": "ALTER TABLE reports ADD COLUMN ward TEXT NOT NULL DEFAULT 'Ward G/North · Dadar'",
             "priority": "ALTER TABLE reports ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium'",
+            "image_dhash": "ALTER TABLE reports ADD COLUMN image_dhash TEXT",
+            "cleanup_image_dhash": "ALTER TABLE reports ADD COLUMN cleanup_image_dhash TEXT",
+            "claimed_kg": "ALTER TABLE reports ADD COLUMN claimed_kg REAL",
+            "collector_lat": "ALTER TABLE reports ADD COLUMN collector_lat REAL",
+            "collector_lng": "ALTER TABLE reports ADD COLUMN collector_lng REAL",
+            "gps_distance_m": "ALTER TABLE reports ADD COLUMN gps_distance_m REAL",
+            "risk_score": "ALTER TABLE reports ADD COLUMN risk_score INTEGER NOT NULL DEFAULT 0",
+            "risk_flags_json": "ALTER TABLE reports ADD COLUMN risk_flags_json TEXT NOT NULL DEFAULT '[]'",
+            "audit_status": "ALTER TABLE reports ADD COLUMN audit_status TEXT NOT NULL DEFAULT 'clear'",
+            "dispute_count": "ALTER TABLE reports ADD COLUMN dispute_count INTEGER NOT NULL DEFAULT 0",
+            "dispute_reason": "ALTER TABLE reports ADD COLUMN dispute_reason TEXT NOT NULL DEFAULT ''",
+            "is_simulated": "ALTER TABLE reports ADD COLUMN is_simulated INTEGER NOT NULL DEFAULT 0",
         }
         for col, ddl in migrations.items():
             if col not in existing_cols:
@@ -277,11 +326,48 @@ def init_db() -> None:
                 if status in ("verified", "collected"):
                     append_ledger(db, "report_verified", report_id, {"collector": "Ravi Kumar"})
                 if status == "collected":
+                    incoming_kg = round(volume * KG_PER_L.get(category, 0.3), 1)
+                    db.execute("UPDATE reports SET claimed_kg = ?, gps_distance_m = 14.0 WHERE id = ?", (incoming_kg, report_id))
                     append_ledger(
                         db,
                         "waste_collected",
                         report_id,
-                        {"collector": "Ravi Kumar", "recovery_destination": recovery_dest},
+                        {"collector": "Ravi Kumar", "recovery_destination": recovery_dest, "claimed_kg": incoming_kg},
+                    )
+                    passport_id = f"WP-2026-{1001 + index}"
+                    outgoing_kg = round(incoming_kg * 0.92, 1)
+                    loss_pct = round((incoming_kg - outgoing_kg) / max(0.1, incoming_kg) * 100, 1)
+                    db.execute(
+                        """INSERT OR IGNORE INTO waste_passports
+                           (passport_id, report_id, category, ward, facility_name, incoming_kg, outgoing_kg, processing_loss_pct,
+                            status, verified_by, facility_notes, created_at, received_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'received_verified', ?, ?, ?, ?)""",
+                        (
+                            passport_id,
+                            report_id,
+                            category,
+                            ward,
+                            recovery_dest,
+                            incoming_kg,
+                            outgoing_kg,
+                            loss_pct,
+                            "BMC MRF Supervisor",
+                            "Moisture & sorting loss verified at facility gate.",
+                            created_at,
+                            utc_now(),
+                        ),
+                    )
+                    append_ledger(
+                        db,
+                        "passport_issued",
+                        report_id,
+                        {"passport_id": passport_id, "facility": recovery_dest, "incoming_kg": incoming_kg},
+                    )
+                    append_ledger(
+                        db,
+                        "facility_confirmed",
+                        report_id,
+                        {"passport_id": passport_id, "outgoing_kg": outgoing_kg, "loss_pct": loss_pct},
                     )
             db.execute("INSERT OR IGNORE INTO credits(citizen, points) VALUES (?, ?)", ("Meena Shah", 120))
             db.execute("INSERT OR IGNORE INTO credits(citizen, points) VALUES (?, ?)", ("Aarav Verma", 75))
@@ -302,6 +388,11 @@ def row_to_report(row: sqlite3.Row) -> dict:
     item = dict(row)
     item["confidence"] = round(item["confidence"], 2) if item["confidence"] is not None else None
     item["citizen_confirmed"] = bool(item.get("citizen_confirmed", 0))
+    item["is_simulated"] = bool(item.get("is_simulated", 0))
+    try:
+        item["risk_flags"] = json.loads(item.pop("risk_flags_json", "[]") or "[]")
+    except json.JSONDecodeError:
+        item["risk_flags"] = []
     return item
 
 
@@ -521,6 +612,44 @@ def get_sensor_feed() -> dict:
     }
 
 
+@app.get("/api/taco/summary")
+def get_taco_summary() -> dict:
+    try:
+        return taco_summary()
+    except (OSError, json.JSONDecodeError) as error:
+        raise HTTPException(status_code=503, detail=f"TACO annotations unavailable: {error}") from error
+
+
+@app.get("/api/taco/samples")
+def get_taco_samples(limit: int = Query(default=10, ge=1, le=24)) -> dict:
+    try:
+        return {"samples": taco_samples(limit)}
+    except (OSError, json.JSONDecodeError) as error:
+        raise HTTPException(status_code=503, detail=f"TACO annotations unavailable: {error}") from error
+
+
+@app.get("/api/taco/model-info")
+def get_taco_model_info() -> dict:
+    return taco_detector.info()
+
+
+@app.get("/api/taco/guide")
+def get_taco_training_guide() -> FileResponse:
+    guide_path = ROOT.parent / "TACO_KAGGLE_GUIDE.md"
+    if not guide_path.is_file():
+        raise HTTPException(status_code=404, detail="TACO Kaggle guide is not bundled.")
+    return FileResponse(guide_path, media_type="text/markdown", filename="TACO_KAGGLE_GUIDE.md")
+
+
+@app.post("/api/taco/predict")
+async def predict_taco_litter(image: UploadFile = File(...)) -> dict:
+    contents, _ = await read_image_upload(image)
+    try:
+        return await asyncio.to_thread(taco_detector.predict, contents)
+    except (RuntimeError, FileNotFoundError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
 @app.post("/api/model/predict")
 async def demo_model_predict(image: UploadFile = File(...)) -> dict:
     contents, _ = await read_image_upload(image)
@@ -555,7 +684,11 @@ def get_report(report_id: str) -> dict:
                 "SELECT * FROM ledger WHERE report_id = ? ORDER BY id", (report_id,)
             ).fetchall()
         ]
-    return {"report": row_to_report(row), "ledger_blocks": blocks}
+        passport_row = db.execute("SELECT * FROM waste_passports WHERE report_id = ?", (report_id,)).fetchone()
+    passport = dict(passport_row) if passport_row else None
+    if passport is not None:
+        passport["is_simulated"] = bool(passport.get("is_simulated", 0))
+    return {"report": row_to_report(row), "ledger_blocks": blocks, "passport": passport}
 
 
 @app.post("/api/reports")
@@ -592,6 +725,7 @@ async def create_report(
     name = citizen.strip()[:80] or "Anonymous citizen"
     now = utc_now()
     img_hash = hashlib.sha256(contents).hexdigest()
+    img_dhash = compute_dhash(contents)
     ward = ward_for_coords(lat, lng)
     priority = compute_priority(category, volume_l)
     upload_path.write_bytes(contents)
@@ -603,11 +737,26 @@ async def create_report(
                     status_code=409,
                     detail=f"Duplicate photo detected (already submitted in {dup['id']}). Capture a fresh photo.",
                 )
+            existing = [dict(r) for r in db.execute("SELECT id, image_dhash, cleanup_image_dhash FROM reports").fetchall()]
+            near_id, near_dist = find_near_duplicate(img_dhash, existing)
+            sub_flags = []
+            sub_risk = 0
+            sub_audit = "clear"
+            earned_now = 2
+            if near_id is not None:
+                sub_risk = 45
+                sub_audit = "audit_hold"
+                earned_now = 0
+                sub_flags.append({
+                    "signal": "near_duplicate_submission",
+                    "severity": "high",
+                    "detail": f"Photo visually matches prior evidence in {near_id} (dHash distance {near_dist}/64). Held for review.",
+                })
             db.execute(
                 """INSERT INTO reports
                    (id, citizen, category, confidence, classification_source, volume_l, lat, lng, status, description,
-                    image_url, image_sha256, ward, priority, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    image_url, image_sha256, image_dhash, risk_score, risk_flags_json, audit_status, ward, priority, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     report_id,
                     name,
@@ -621,14 +770,18 @@ async def create_report(
                     description[:500],
                     f"/uploads/{filename}",
                     img_hash,
+                    img_dhash,
+                    sub_risk,
+                    json.dumps(sub_flags),
+                    sub_audit,
                     ward,
                     priority,
                     now,
                 ),
             )
             db.execute(
-                "INSERT INTO credits(citizen, points) VALUES (?, 2) ON CONFLICT(citizen) DO UPDATE SET points = points + 2",
-                (name,),
+                "INSERT INTO credits(citizen, points) VALUES (?, ?) ON CONFLICT(citizen) DO UPDATE SET points = points + ?",
+                (name, earned_now, earned_now),
             )
             append_ledger(
                 db,
@@ -644,6 +797,8 @@ async def create_report(
                     "volume_l": volume_l,
                     "description": description[:500],
                     "image_sha256": img_hash,
+                    "image_dhash": img_dhash,
+                    "audit_status": sub_audit,
                     "model_probabilities": prediction["probabilities"],
                 },
             )
@@ -655,10 +810,44 @@ async def create_report(
     return {
         "report": row_to_report(row),
         "prediction": prediction,
-        "credits_earned": 2,
+        "credits_earned": earned_now,
         "pending_credits": 8,
         "credit_balance": credits,
     }
+
+
+def _issue_waste_passport(
+    db: sqlite3.Connection,
+    report_id: str,
+    category: str,
+    ward: str,
+    facility_name: str,
+    incoming_kg: float,
+    is_simulated: bool = False,
+) -> dict:
+    existing = db.execute("SELECT * FROM waste_passports WHERE report_id = ?", (report_id,)).fetchone()
+    if existing:
+        out = dict(existing)
+        out["is_simulated"] = bool(out.get("is_simulated", 0))
+        return out
+    passport_id = f"WP-2026-{uuid.uuid4().hex[:6].upper()}"
+    now = utc_now()
+    db.execute(
+        """INSERT INTO waste_passports
+           (passport_id, report_id, category, ward, facility_name, incoming_kg, status, created_at, is_simulated)
+           VALUES (?, ?, ?, ?, ?, ?, 'in_transit', ?, ?)""",
+        (passport_id, report_id, category, ward, facility_name, round(incoming_kg, 1), now, 1 if is_simulated else 0),
+    )
+    append_ledger(
+        db,
+        "passport_issued",
+        report_id,
+        {"passport_id": passport_id, "facility": facility_name, "incoming_kg": round(incoming_kg, 1)},
+    )
+    row = db.execute("SELECT * FROM waste_passports WHERE passport_id = ?", (passport_id,)).fetchone()
+    out = dict(row)
+    out["is_simulated"] = bool(out.get("is_simulated", 0))
+    return out
 
 
 def _complete_collection(
@@ -668,24 +857,88 @@ def _complete_collection(
     recovery_destination: str | None = None,
     cleanup_url: str | None = None,
     cleanup_hash: str | None = None,
-) -> None:
+    cleanup_dhash: str | None = None,
+    claimed_kg: float | None = None,
+    collector_lat: float | None = None,
+    collector_lng: float | None = None,
+) -> tuple[dict, dict | None]:
     destination = (recovery_destination or "").strip()[:80] or RECOVERY_DESTINATIONS.get(row["category"], "Dry Waste Recovery")
+    prior = [dict(r) for r in db.execute("SELECT id, image_dhash, cleanup_image_dhash, collector, dispute_count FROM reports").fetchall()]
+    contractor_disputes = sum(int(r.get("dispute_count") or 0) for r in prior if r.get("collector") == collector)
+    now = utc_now()
+    risk = evaluate_claim_risk(
+        report=dict(row),
+        claimed_kg=claimed_kg,
+        collector_lat=collector_lat,
+        collector_lng=collector_lng,
+        cleanup_dhash=cleanup_dhash,
+        prior_reports=prior,
+        contractor_disputes=contractor_disputes,
+        collected_at_iso=now,
+    )
+    audit_status = risk["audit_status"]
     db.execute(
         """UPDATE reports
            SET status = 'collected', collector = ?, recovery_destination = ?,
                cleanup_image_url = COALESCE(?, cleanup_image_url),
-               cleanup_image_sha256 = COALESCE(?, cleanup_image_sha256)
+               cleanup_image_sha256 = COALESCE(?, cleanup_image_sha256),
+               cleanup_image_dhash = COALESCE(?, cleanup_image_dhash),
+               claimed_kg = COALESCE(?, claimed_kg),
+               collector_lat = COALESCE(?, collector_lat),
+               collector_lng = COALESCE(?, collector_lng),
+               gps_distance_m = COALESCE(?, gps_distance_m),
+               risk_score = ?,
+               risk_flags_json = ?,
+               audit_status = ?
            WHERE id = ?""",
-        (collector, destination, cleanup_url, cleanup_hash, row["id"]),
+        (
+            collector,
+            destination,
+            cleanup_url,
+            cleanup_hash,
+            cleanup_dhash,
+            claimed_kg,
+            collector_lat,
+            collector_lng,
+            risk["gps_distance_m"],
+            risk["risk_score"],
+            json.dumps(risk["flags"]),
+            audit_status,
+            row["id"],
+        ),
     )
-    db.execute(
-        "INSERT INTO credits(citizen, points) VALUES (?, 8) ON CONFLICT(citizen) DO UPDATE SET points = points + 8",
-        (row["citizen"],),
-    )
-    payload = {"collector": collector, "recovery_destination": destination}
+    payload = {
+        "collector": collector,
+        "recovery_destination": destination,
+        "risk_score": risk["risk_score"],
+        "audit_status": audit_status,
+    }
+    if claimed_kg is not None:
+        payload["claimed_kg"] = round(claimed_kg, 1)
     if cleanup_hash:
         payload["cleanup_image_sha256"] = cleanup_hash
-    append_ledger(db, "waste_collected", row["id"], payload)
+
+    passport = None
+    if audit_status == "audit_hold":
+        payload["flags"] = [f["signal"] for f in risk["flags"]]
+        append_ledger(db, "claim_flagged_for_audit", row["id"], payload)
+    else:
+        db.execute(
+            "INSERT INTO credits(citizen, points) VALUES (?, 8) ON CONFLICT(citizen) DO UPDATE SET points = points + 8",
+            (row["citizen"],),
+        )
+        append_ledger(db, "waste_collected", row["id"], payload)
+        incoming = claimed_kg if claimed_kg is not None else max(2.0, float(row["volume_l"] or 12.0) * KG_PER_L.get(row["category"], 0.3))
+        passport = _issue_waste_passport(
+            db,
+            row["id"],
+            row["category"],
+            row["ward"],
+            destination,
+            incoming,
+            is_simulated=bool(row["is_simulated"]),
+        )
+    return risk, passport
 
 
 @app.patch("/api/reports/{report_id}/status")
@@ -716,8 +969,17 @@ async def collect_with_proof(
     report_id: str,
     collector: str = Form("Ravi Kumar"),
     recovery_destination: str = Form(""),
+    claimed_kg: float | None = Form(None),
+    collector_lat: float | None = Form(None),
+    collector_lng: float | None = Form(None),
     image: UploadFile | None = File(None),
 ) -> dict:
+    if claimed_kg is not None and not (math.isfinite(claimed_kg) and 0 <= claimed_kg <= 2000):
+        raise HTTPException(status_code=422, detail="Claimed kg must be between 0 and 2000.")
+    if collector_lat is not None and not (math.isfinite(collector_lat) and -90 <= collector_lat <= 90):
+        raise HTTPException(status_code=422, detail="Collector latitude is out of range.")
+    if collector_lng is not None and not (math.isfinite(collector_lng) and -180 <= collector_lng <= 180):
+        raise HTTPException(status_code=422, detail="Collector longitude is out of range.")
     cleanup_bytes = None
     cleanup_mime = None
     if image is not None and (image.filename or image.content_type):
@@ -725,12 +987,14 @@ async def collect_with_proof(
     cleanup_path = None
     cleanup_url = None
     cleanup_hash = None
+    cleanup_dhash = None
     if cleanup_bytes is not None and cleanup_mime is not None:
         safe_ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}[cleanup_mime]
         filename = f"cleanup-{uuid.uuid4().hex}{safe_ext}"
         cleanup_path = UPLOAD_DIR / filename
         cleanup_url = f"/uploads/{filename}"
         cleanup_hash = hashlib.sha256(cleanup_bytes).hexdigest()
+        cleanup_dhash = compute_dhash(cleanup_bytes)
         cleanup_path.write_bytes(cleanup_bytes)
     try:
         with db_session(immediate=True) as db:
@@ -739,16 +1003,23 @@ async def collect_with_proof(
                 raise HTTPException(status_code=404, detail="Report not found.")
             if row["status"] != "verified":
                 raise HTTPException(status_code=409, detail=f"Report must be verified before collection (current: {row['status']}).")
-            _complete_collection(
+            risk, passport = _complete_collection(
                 db,
                 row,
                 collector.strip()[:80] or "Ravi Kumar",
                 recovery_destination,
                 cleanup_url,
                 cleanup_hash,
+                cleanup_dhash,
+                claimed_kg,
+                collector_lat,
+                collector_lng,
             )
             updated = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
-            return row_to_report(updated)
+            result = row_to_report(updated)
+            result["risk"] = risk
+            result["passport"] = passport
+            return result
     except Exception:
         if cleanup_path is not None:
             cleanup_path.unlink(missing_ok=True)
@@ -781,6 +1052,7 @@ def dashboard() -> dict:
         all_rows = [row_to_report(row) for row in db.execute("SELECT * FROM reports ORDER BY created_at DESC").fetchall()]
         credits_rows = [dict(row) for row in db.execute("SELECT citizen, points FROM credits ORDER BY points DESC LIMIT 5").fetchall()]
         meena_credits = db.execute("SELECT points FROM credits WHERE citizen = ?", ("Meena Shah",)).fetchone()
+        passports = [dict(row) for row in db.execute("SELECT * FROM waste_passports").fetchall()]
     total = len(all_rows)
     collected_items = [r for r in all_rows if r["status"] == "collected"]
     collected = len(collected_items)
@@ -816,6 +1088,9 @@ def dashboard() -> dict:
     )
     clusters = detect_clusters(all_rows)
     points = meena_credits["points"] if meena_credits else 0
+    monsoon = predict_monsoon_risk(all_rows, 45.0)
+    segregation = compute_segregation_scores(all_rows, credits_rows)
+    verified_passports = [p for p in passports if p["status"] == "received_verified"]
     return {
         "total_reports": total,
         "awaiting_pickup": status_counts.get("reported", 0),
@@ -823,6 +1098,10 @@ def dashboard() -> dict:
         "collected": collected,
         "verified_cleanups": sum(1 for r in collected_items if r.get("citizen_confirmed")),
         "high_priority_open": sum(1 for r in all_rows if r["status"] != "collected" and r.get("priority") == "high"),
+        "audit_hold_count": sum(1 for r in all_rows if r.get("audit_status") == "audit_hold"),
+        "passports_total": len(passports),
+        "passports_verified": len(verified_passports),
+        "total_recovered_kg": round(sum(float(p.get("outgoing_kg") or 0) for p in verified_passports), 1),
         "collected_volume_l": round(collected_volume, 1),
         "diverted_kg": round(diverted_kg, 1),
         "co2_avoided_kg": round(co2_avoided_kg, 1),
@@ -831,12 +1110,266 @@ def dashboard() -> dict:
         "citizen_credits": points,
         "citizen_level": citizen_level(points),
         "leaderboard": credits_rows,
+        "segregation_leaderboard": segregation,
         "categories": categories,
         "circular_streams": circular_streams,
         "ward_scores": ward_scores,
         "clusters": clusters,
+        "monsoon": monsoon,
         "recent_reports": all_rows[:6],
     }
+
+
+@app.get("/api/fraud/overview")
+def fraud_overview() -> dict:
+    with db_session() as db:
+        all_rows = [row_to_report(row) for row in db.execute("SELECT * FROM reports ORDER BY created_at DESC").fetchall()]
+    audit_queue = [
+        r for r in all_rows
+        if r.get("audit_status") == "audit_hold" or int(r.get("dispute_count") or 0) > 0 or int(r.get("risk_score") or 0) >= 20
+    ]
+    contractors = compute_contractor_profiles(all_rows)
+    return {
+        "summary": {
+            "total_evaluated": len([r for r in all_rows if r.get("collector")]),
+            "audit_holds": sum(1 for r in all_rows if r.get("audit_status") == "audit_hold"),
+            "disputed": sum(1 for r in all_rows if int(r.get("dispute_count") or 0) > 0),
+            "approved": sum(1 for r in all_rows if r.get("audit_status") == "audit_approved"),
+        },
+        "contractors": contractors,
+        "audit_queue": audit_queue,
+    }
+
+
+class AuditDecisionRequest(BaseModel):
+    decision: str
+    auditor: str = "Municipal Auditor"
+    note: str = ""
+
+
+@app.post("/api/reports/{report_id}/audit")
+def resolve_audit(report_id: str, body: AuditDecisionRequest) -> dict:
+    decision = body.decision.strip().lower()
+    if decision not in ("approve", "reject"):
+        raise HTTPException(status_code=422, detail="Decision must be 'approve' or 'reject'.")
+    auditor = body.auditor.strip()[:80] or "Municipal Auditor"
+    with db_session(immediate=True) as db:
+        row = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Report not found.")
+        passport = None
+        if decision == "approve":
+            db.execute("UPDATE reports SET audit_status = 'audit_approved' WHERE id = ?", (report_id,))
+            if row["status"] == "collected":
+                db.execute(
+                    "INSERT INTO credits(citizen, points) VALUES (?, 8) ON CONFLICT(citizen) DO UPDATE SET points = points + 8",
+                    (row["citizen"],),
+                )
+                incoming = row["claimed_kg"] if row["claimed_kg"] is not None else max(2.0, float(row["volume_l"] or 12.0) * KG_PER_L.get(row["category"], 0.3))
+                dest = row["recovery_destination"] or RECOVERY_DESTINATIONS.get(row["category"], "Dry Waste Recovery")
+                passport = _issue_waste_passport(db, report_id, row["category"], row["ward"], dest, incoming, is_simulated=bool(row["is_simulated"]))
+            append_ledger(db, "audit_approved", report_id, {"auditor": auditor, "note": body.note[:200]})
+        else:
+            db.execute(
+                "UPDATE reports SET audit_status = 'audit_rejected', status = 'reported', collector = NULL WHERE id = ?",
+                (report_id,),
+            )
+            append_ledger(db, "audit_rejected", report_id, {"auditor": auditor, "note": body.note[:200]})
+        updated = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    return {"report": row_to_report(updated), "passport": passport}
+
+
+class DisputeRequest(BaseModel):
+    resident: str = "Nearby Resident"
+    reason: str = "Waste still present at reported spot"
+
+
+@app.post("/api/reports/{report_id}/dispute")
+def dispute_cleanup(report_id: str, body: DisputeRequest) -> dict:
+    with db_session(immediate=True) as db:
+        row = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Report not found.")
+        if row["status"] != "collected":
+            raise HTTPException(status_code=409, detail="Only collected reports can be disputed.")
+        new_disputes = int(row["dispute_count"] or 0) + 1
+        flags = json.loads(row["risk_flags_json"] or "[]")
+        flags.append({
+            "signal": "community_dispute",
+            "severity": "high",
+            "detail": f"{body.resident.strip()[:60] or 'Resident'}: {body.reason.strip()[:160]}",
+        })
+        new_risk = min(100, int(row["risk_score"] or 0) + 25)
+        db.execute(
+            """UPDATE reports
+               SET dispute_count = ?, dispute_reason = ?, risk_score = ?, risk_flags_json = ?, audit_status = 'audit_hold'
+               WHERE id = ?""",
+            (new_disputes, body.reason.strip()[:200], new_risk, json.dumps(flags), report_id),
+        )
+        append_ledger(db, "cleanup_disputed", report_id, {"resident": body.resident[:60], "reason": body.reason[:160], "dispute_count": new_disputes})
+        updated = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    return {"report": row_to_report(updated)}
+
+
+@app.get("/api/passports")
+def list_passports() -> dict:
+    with db_session() as db:
+        rows = [dict(r) for r in db.execute("SELECT * FROM waste_passports ORDER BY created_at DESC").fetchall()]
+    for r in rows:
+        r["is_simulated"] = bool(r.get("is_simulated", 0))
+    verified = [r for r in rows if r["status"] == "received_verified"]
+    total_in = sum(float(r["incoming_kg"]) for r in verified)
+    total_out = sum(float(r["outgoing_kg"] or 0) for r in verified)
+    avg_loss = round(max(0.0, (total_in - total_out) / total_in * 100), 1) if total_in > 0 else 0.0
+    return {
+        "summary": {
+            "total_batches": len(rows),
+            "in_transit": sum(1 for r in rows if r["status"] != "received_verified"),
+            "verified_batches": len(verified),
+            "total_incoming_kg": round(sum(float(r["incoming_kg"]) for r in rows), 1),
+            "total_recovered_kg": round(total_out, 1),
+            "avg_loss_pct": avg_loss,
+        },
+        "passports": rows,
+    }
+
+
+class FacilityReceiptRequest(BaseModel):
+    outgoing_kg: float
+    verifier: str = "Dadar MRF Supervisor"
+    notes: str = "Sorted and weighed at receiving facility"
+
+
+@app.post("/api/passports/{passport_id}/receive")
+def confirm_facility_receipt(passport_id: str, body: FacilityReceiptRequest) -> dict:
+    if not (math.isfinite(body.outgoing_kg) and 0 <= body.outgoing_kg <= 2000):
+        raise HTTPException(status_code=422, detail="Outgoing weight must be between 0 and 2000 kg.")
+    with db_session(immediate=True) as db:
+        row = db.execute("SELECT * FROM waste_passports WHERE passport_id = ?", (passport_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Waste Passport not found.")
+        incoming = max(0.1, float(row["incoming_kg"]))
+        outgoing = min(incoming, float(body.outgoing_kg))
+        loss_pct = round(max(0.0, (incoming - outgoing) / incoming * 100), 1)
+        now = utc_now()
+        db.execute(
+            """UPDATE waste_passports
+               SET outgoing_kg = ?, processing_loss_pct = ?, status = 'received_verified',
+                   verified_by = ?, facility_notes = ?, received_at = ?
+               WHERE passport_id = ?""",
+            (round(outgoing, 1), loss_pct, body.verifier.strip()[:80], body.notes.strip()[:200], now, passport_id),
+        )
+        append_ledger(
+            db,
+            "facility_confirmed",
+            row["report_id"],
+            {
+                "passport_id": passport_id,
+                "facility": row["facility_name"],
+                "incoming_kg": round(incoming, 1),
+                "outgoing_kg": round(outgoing, 1),
+                "loss_pct": loss_pct,
+                "verifier": body.verifier.strip()[:80],
+            },
+        )
+        updated = db.execute("SELECT * FROM waste_passports WHERE passport_id = ?", (passport_id,)).fetchone()
+    out = dict(updated)
+    out["is_simulated"] = bool(out.get("is_simulated", 0))
+    return {"passport": out}
+
+
+@app.get("/api/risk/monsoon")
+def monsoon_risk(rainfall_mm: float = 45.0) -> dict:
+    if not (math.isfinite(rainfall_mm) and 0 <= rainfall_mm <= 300):
+        raise HTTPException(status_code=422, detail="Rainfall must be between 0 and 300 mm.")
+    with db_session() as db:
+        all_rows = [row_to_report(row) for row in db.execute("SELECT * FROM reports").fetchall()]
+    return predict_monsoon_risk(all_rows, rainfall_mm)
+
+
+@app.post("/api/demo/ghost-pickup")
+def simulate_ghost_pickup() -> dict:
+    """Controlled judge-facing simulated ghost-pickup scenario (explicitly marked simulated)."""
+    report_id = f"SIM-GH-{uuid.uuid4().hex[:4].upper()}"
+    now = utc_now()
+    with db_session(immediate=True) as db:
+        # Use an existing dHash from SC-1001 or deterministic sample hash to demonstrate near-duplicate detection
+        sample = db.execute("SELECT image_dhash FROM reports WHERE image_dhash IS NOT NULL LIMIT 1").fetchone()
+        dup_dhash = sample["image_dhash"] if sample else "f0e0c0c080800000"
+        if not sample:
+            db.execute("UPDATE reports SET image_dhash = ? WHERE id = 'SC-1001'", (dup_dhash,))
+        db.execute(
+            """INSERT INTO reports
+               (id, citizen, category, confidence, classification_source, volume_l, lat, lng, status, description,
+                image_dhash, ward, priority, created_at, collector, is_simulated)
+               VALUES (?, 'Meena Shah', 'Plastic', 0.92, 'simulated demo', 18.0, 19.0188, 72.8432, 'verified',
+                       '[SIMULATED] Ghost-pickup test · Dadar Market', ?, 'Ward G/North · Dadar', 'medium', ?, 'Contractor B (Demo)', 1)""",
+            (report_id, dup_dhash, now),
+        )
+        append_ledger(db, "report_submitted", report_id, {"category": "Plastic", "simulated": True})
+        row = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        risk, passport = _complete_collection(
+            db,
+            row,
+            "Contractor B (Demo)",
+            "MRF / Plastic Recycler",
+            cleanup_dhash=dup_dhash,
+            claimed_kg=500.0,
+            collector_lat=19.0315,
+            collector_lng=72.8510,
+        )
+        updated = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    return {"simulated": True, "scenario": "ghost_pickup", "report": row_to_report(updated), "risk": risk, "passport": passport}
+
+
+@app.post("/api/demo/legitimate-pickup")
+def simulate_legitimate_pickup() -> dict:
+    """Contrast judge-facing simulated legitimate pickup -> Waste Passport -> facility confirmation."""
+    report_id = f"SIM-OK-{uuid.uuid4().hex[:4].upper()}"
+    now = utc_now()
+    unique_dhash = uuid.uuid4().hex[:16]
+    with db_session(immediate=True) as db:
+        db.execute(
+            """INSERT INTO reports
+               (id, citizen, category, confidence, classification_source, volume_l, lat, lng, status, description,
+                image_dhash, ward, priority, created_at, collector, is_simulated)
+               VALUES (?, 'Aarav Verma', 'Plastic', 0.96, 'simulated demo', 28.0, 19.0442, 72.8398, 'verified',
+                       '[SIMULATED] Verified cleanup · Bandra Reclamation', ?, 'Ward H/West · Bandra', 'medium', ?, 'Ravi Kumar', 1)""",
+            (report_id, uuid.uuid4().hex[:16], now),
+        )
+        append_ledger(db, "report_submitted", report_id, {"category": "Plastic", "simulated": True})
+        row = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        risk, passport = _complete_collection(
+            db,
+            row,
+            "Ravi Kumar",
+            "MRF / Plastic Recycler",
+            cleanup_dhash=unique_dhash,
+            claimed_kg=14.5,
+            collector_lat=19.0443,
+            collector_lng=72.8399,
+        )
+        if passport:
+            outgoing = 13.4
+            loss_pct = round((14.5 - outgoing) / 14.5 * 100, 1)
+            db.execute(
+                """UPDATE waste_passports
+                   SET outgoing_kg = ?, processing_loss_pct = ?, status = 'received_verified',
+                       verified_by = 'Bandra MRF Gate', facility_notes = '[SIMULATED] Baled & weighed at MRF.', received_at = ?
+                   WHERE passport_id = ?""",
+                (outgoing, loss_pct, utc_now(), passport["passport_id"]),
+            )
+            append_ledger(
+                db,
+                "facility_confirmed",
+                report_id,
+                {"passport_id": passport["passport_id"], "outgoing_kg": outgoing, "loss_pct": loss_pct, "simulated": True},
+            )
+            passport_row = db.execute("SELECT * FROM waste_passports WHERE passport_id = ?", (passport["passport_id"],)).fetchone()
+            passport = dict(passport_row)
+            passport["is_simulated"] = bool(passport.get("is_simulated", 0))
+        updated = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    return {"simulated": True, "scenario": "legitimate_pickup", "report": row_to_report(updated), "risk": risk, "passport": passport}
 
 
 @app.get("/api/ledger")

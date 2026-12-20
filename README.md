@@ -43,6 +43,8 @@ See [MODEL_CARD.md](MODEL_CARD.md) for the bundled checkpoint's origin, labels, 
 
 To retrain for Wet/Dry/Plastic/E-waste on Kaggle and install the resulting checkpoint, follow [KAGGLE_TRAINING_GUIDE.md](KAGGLE_TRAINING_GUIDE.md).
 
+TACO has a separate annotated-litter explorer and an optional Kaggle YOLO-seg training/inference path. Follow [TACO_KAGGLE_GUIDE.md](TACO_KAGGLE_GUIDE.md) to turn on local instance segmentation; no detector weights are bundled yet.
+
 ## Current demo flow
 
 1. Open **AI model lab**, upload a real photo and compare the local model's class scores and review decision.

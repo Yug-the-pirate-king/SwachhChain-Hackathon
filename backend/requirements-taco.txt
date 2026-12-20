@@ -1,0 +1,2 @@
+# Optional TACO instance-segmentation inference after Kaggle training.
+ultralytics>=8.3,<9

@@ -17,6 +17,14 @@ export const api = {
   sensors: () => request("/api/sensors"),
   ledger: () => request("/api/ledger"),
   modelInfo: () => request("/api/model/info"),
+  tacoSummary: () => request("/api/taco/summary"),
+  tacoSamples: (limit = 10) => request(`/api/taco/samples?limit=${limit}`),
+  tacoModelInfo: () => request("/api/taco/model-info"),
+  tacoPredict: (file) => {
+    const form = new FormData();
+    form.append("image", file);
+    return request("/api/taco/predict", { method: "POST", body: form });
+  },
   predict: (file) => {
     const form = new FormData();
     form.append("image", file);
@@ -27,5 +35,13 @@ export const api = {
   setStatus: (id, status) => request(`/api/reports/${id}/status`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }),
   collectWithProof: (id, form) => request(`/api/reports/${encodeURIComponent(id)}/collect`, { method: "POST", body: form }),
   confirmCleanup: (id) => request(`/api/reports/${encodeURIComponent(id)}/confirm`, { method: "POST" }),
+  disputeCleanup: (id, body) => request(`/api/reports/${encodeURIComponent(id)}/dispute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  auditReport: (id, body) => request(`/api/reports/${encodeURIComponent(id)}/audit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  fraudOverview: () => request("/api/fraud/overview"),
+  passports: () => request("/api/passports"),
+  receivePassport: (id, body) => request(`/api/passports/${encodeURIComponent(id)}/receive`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  monsoonRisk: (rainfallMm = 45) => request(`/api/risk/monsoon?rainfall_mm=${encodeURIComponent(rainfallMm)}`),
+  simulateGhostPickup: () => request("/api/demo/ghost-pickup", { method: "POST" }),
+  simulateLegitPickup: () => request("/api/demo/legitimate-pickup", { method: "POST" }),
   submit: (form) => request("/api/reports", { method: "POST", body: form }),
 };

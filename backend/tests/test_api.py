@@ -135,6 +135,77 @@ class SwachhChainApiTests(unittest.TestCase):
         self.assertTrue(dash["ward_scores"])
         self.assertTrue(dash["circular_streams"])
         self.assertIn("title", dash["citizen_level"])
+        self.assertTrue(dash["segregation_leaderboard"])
+        self.assertTrue(dash["monsoon"]["wards"])
+
+    def test_taco_annotation_explorer_returns_real_ground_truth(self):
+        summary = self.client.get("/api/taco/summary")
+        self.assertEqual(summary.status_code, 200, summary.text)
+        self.assertEqual(summary.json()["images"], 1500)
+        self.assertEqual(summary.json()["instances"], 4784)
+        self.assertEqual(summary.json()["source_classes"], 60)
+        samples = self.client.get("/api/taco/samples?limit=8")
+        self.assertEqual(samples.status_code, 200, samples.text)
+        self.assertGreaterEqual(len(samples.json()["samples"]), 6)
+        first = samples.json()["samples"][0]
+        self.assertTrue(first["image_url"].startswith("https://img.tacodataset.org/"))
+        self.assertTrue(first["annotations"][0]["bbox"])
+        guide = self.client.get("/api/taco/guide")
+        self.assertEqual(guide.status_code, 200)
+        self.assertIn("YOLO-seg", guide.text)
+
+    def test_swachhchain_2_0_fraud_passport_monsoon_and_dispute(self):
+        # 1. Judge-facing ghost pickup simulation triggers explainable audit_hold
+        ghost = self.client.post("/api/demo/ghost-pickup")
+        self.assertEqual(ghost.status_code, 200, ghost.text)
+        g_data = ghost.json()
+        self.assertTrue(g_data["simulated"])
+        self.assertEqual(g_data["risk"]["audit_status"], "audit_hold")
+        self.assertIsNone(g_data["passport"])
+        flag_signals = {f["signal"] for f in g_data["risk"]["flags"]}
+        self.assertIn("gps_mismatch", flag_signals)
+        self.assertIn("quantity_anomaly", flag_signals)
+        self.assertIn("duplicate_evidence", flag_signals)
+
+        # 2. Auditor rejects suspicious ghost claim -> reopens report
+        ghost_id = g_data["report"]["id"]
+        audit_res = self.client.post(
+            f"/api/reports/{ghost_id}/audit",
+            json={"decision": "reject", "auditor": "BMC Inspector", "note": "500kg claim & GPS mismatch"},
+        )
+        self.assertEqual(audit_res.status_code, 200)
+        self.assertEqual(audit_res.json()["report"]["audit_status"], "audit_rejected")
+        self.assertEqual(audit_res.json()["report"]["status"], "reported")
+
+        # 3. Legitimate pickup contrast passes checks, issues Waste Passport, and confirms facility receipt
+        legit = self.client.post("/api/demo/legitimate-pickup")
+        self.assertEqual(legit.status_code, 200, legit.text)
+        l_data = legit.json()
+        self.assertEqual(l_data["risk"]["audit_status"], "clear")
+        self.assertIsNotNone(l_data["passport"])
+        self.assertEqual(l_data["passport"]["status"], "received_verified")
+
+        # 4. Waste Passports list & facility receipt confirmation
+        passports = self.client.get("/api/passports").json()
+        self.assertGreaterEqual(passports["summary"]["verified_batches"], 3)
+
+        # 5. Community dispute flags a collected report for municipal audit
+        dispute = self.client.post(
+            "/api/reports/SC-1003/dispute",
+            json={"resident": "Suman K.", "reason": "Overflow still visible behind school gate"},
+        )
+        self.assertEqual(dispute.status_code, 200)
+        self.assertEqual(dispute.json()["report"]["audit_status"], "audit_hold")
+        self.assertEqual(dispute.json()["report"]["dispute_count"], 1)
+
+        # 6. Fraud overview + Mumbai monsoon risk predictor + chain integrity
+        fraud = self.client.get("/api/fraud/overview").json()
+        self.assertGreaterEqual(fraud["summary"]["audit_holds"], 1)
+        self.assertTrue(fraud["contractors"])
+        monsoon = self.client.get("/api/risk/monsoon?rainfall_mm=95").json()
+        self.assertEqual(monsoon["city"], "Mumbai, MH")
+        self.assertTrue(monsoon["monsoon_alert"])
+        self.assertTrue(self.client.get("/api/ledger").json()["valid"])
 
     def test_offline_model_demo_endpoint(self):
         image_data = BytesIO()
