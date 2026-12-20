@@ -1,0 +1,2 @@
+# Optional exact solver adapted from the PFA-Project-IoT route service.
+ortools>=9.12,<10

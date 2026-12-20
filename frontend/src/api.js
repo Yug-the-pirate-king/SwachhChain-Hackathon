@@ -11,8 +11,10 @@ async function request(path, options = {}) {
 
 export const api = {
   base: API,
-  reports: (status) => request(`/api/reports${status ? `?status=${status}` : ""}`),
+  reports: (status) => request(`/api/reports${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  report: (id) => request(`/api/reports/${encodeURIComponent(id)}`),
   dashboard: () => request("/api/dashboard"),
+  sensors: () => request("/api/sensors"),
   ledger: () => request("/api/ledger"),
   modelInfo: () => request("/api/model/info"),
   predict: (file) => {
@@ -23,5 +25,7 @@ export const api = {
   tamperDemo: () => request("/api/ledger/tamper-demo", { method: "POST" }),
   optimize: () => request("/api/routes/optimize", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
   setStatus: (id, status) => request(`/api/reports/${id}/status`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }),
+  collectWithProof: (id, form) => request(`/api/reports/${encodeURIComponent(id)}/collect`, { method: "POST", body: form }),
+  confirmCleanup: (id) => request(`/api/reports/${encodeURIComponent(id)}/confirm`, { method: "POST" }),
   submit: (form) => request("/api/reports", { method: "POST", body: form }),
 };

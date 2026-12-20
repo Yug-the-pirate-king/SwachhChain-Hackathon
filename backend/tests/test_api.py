@@ -32,8 +32,15 @@ class SwachhChainApiTests(unittest.TestCase):
         self.assertEqual(dashboard["total_reports"], 8)
         self.assertGreaterEqual(dashboard["awaiting_pickup"], 1)
         self.assertTrue(self.client.get("/api/ledger").json()["valid"])
-        route = self.client.post("/api/routes/optimize", json={}).json()
+        feed = self.client.get("/api/sensors").json()
+        self.assertFalse(feed["hardware_connected"])
+        self.assertEqual(feed["bin_count"], 6)
+        self.assertGreaterEqual(feed["pickup_count"], 1)
+        with patch("main.fetch_osrm_route", return_value=None):
+            route = self.client.post("/api/routes/optimize", json={}).json()
         self.assertTrue(route["report_ids"])
+        self.assertTrue(route["sensor_ids"])
+        self.assertGreater(len(route["stop_ids"]), len(route["report_ids"]))
         self.assertGreater(route["distance_km"], 0)
         self.assertEqual(route["stops"][0]["id"], "depot")
 
@@ -52,7 +59,7 @@ class SwachhChainApiTests(unittest.TestCase):
         }):
             response = self.client.post(
                 "/api/reports",
-                data={"lat": "28.36", "lng": "79.43", "volume_l": "12", "description": "Demo cleanup", "selected_category": "Plastic"},
+                data={"lat": "19.0176", "lng": "72.8562", "volume_l": "12", "description": "Demo cleanup", "selected_category": "Plastic"},
                 files={"image": ("report.jpg", image, "image/jpeg")},
             )
         self.assertEqual(response.status_code, 200, response.text)
@@ -60,15 +67,74 @@ class SwachhChainApiTests(unittest.TestCase):
         self.assertEqual(report["category"], "Plastic")
         self.assertEqual(report["volume_l"], 12)
         self.assertIn("local MobileNetV2", report["classification_source"])
-        self.assertEqual(response.json()["credits_earned"], 10)
+        self.assertEqual(response.json()["credits_earned"], 2)
+        self.assertEqual(response.json()["pending_credits"], 8)
+
+        # Duplicate photo hash must be rejected to prevent credit farming
+        with patch("main.classify_image", return_value={
+            "category": "Plastic",
+            "confidence": 0.91,
+            "probabilities": {"Wet": 0.02, "Dry": 0.03, "Plastic": 0.91, "Hazardous": 0.04},
+            "review_required": False,
+            "source": "local MobileNetV2",
+            "inference_ms": 5.2,
+            "is_waste": None,
+        }):
+            dup = self.client.post(
+                "/api/reports",
+                data={"lat": "19.0176", "lng": "72.8562"},
+                files={"image": ("report.jpg", image, "image/jpeg")},
+            )
+        self.assertEqual(dup.status_code, 409)
 
         report_id = report["id"]
+        detail = self.client.get(f"/api/reports/{report_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(len(detail.json()["ledger_blocks"]), 1)
         self.assertEqual(self.client.patch(f"/api/reports/{report_id}/status", json={"status": "verified"}).status_code, 200)
-        self.assertEqual(self.client.patch(f"/api/reports/{report_id}/status", json={"status": "collected"}).status_code, 200)
+
+        # Collect with after-cleanup photo & circular recovery destination
+        after_data = BytesIO()
+        Image.new("RGB", (4, 4), (40, 180, 90)).save(after_data, format="JPEG")
+        collected = self.client.post(
+            f"/api/reports/{report_id}/collect",
+            data={"collector": "Ravi Kumar", "recovery_destination": "MRF / Plastic Recycler"},
+            files={"image": ("after.jpg", after_data.getvalue(), "image/jpeg")},
+        )
+        self.assertEqual(collected.status_code, 200, collected.text)
+        self.assertEqual(collected.json()["status"], "collected")
+        self.assertEqual(collected.json()["recovery_destination"], "MRF / Plastic Recycler")
+        self.assertTrue(collected.json()["cleanup_image_url"])
+
+        # Citizen closes the loop by confirming cleanup (+2 credits)
+        confirm = self.client.post(f"/api/reports/{report_id}/confirm")
+        self.assertEqual(confirm.status_code, 200)
+        self.assertTrue(confirm.json()["report"]["citizen_confirmed"])
+
+        self.assertEqual(len(self.client.get(f"/api/reports/{report_id}").json()["ledger_blocks"]), 4)
         self.assertTrue(self.client.get("/api/ledger").json()["valid"])
         qr = self.client.get(f"/api/reports/{report_id}/qr")
         self.assertEqual(qr.status_code, 200)
         self.assertEqual(qr.headers["content-type"], "image/png")
+        bin_qr = self.client.get("/api/bins/BIN-W12-01/qr")
+        self.assertEqual(bin_qr.status_code, 200)
+        self.assertEqual(bin_qr.headers["content-type"], "image/png")
+
+    def test_validates_query_filters_and_route_inputs(self):
+        self.assertEqual(self.client.get("/api/reports?status=invalid").status_code, 422)
+        self.assertEqual(self.client.post("/api/routes/optimize", json={"report_ids": "SC-1001"}).status_code, 422)
+        with patch("main.fetch_osrm_route", return_value=None):
+            empty_route = self.client.post("/api/routes/optimize", json={"report_ids": []})
+        self.assertEqual(empty_route.status_code, 200)
+        self.assertEqual(empty_route.json()["report_ids"], [])
+
+    def test_dashboard_includes_sustainability_and_wards(self):
+        dash = self.client.get("/api/dashboard").json()
+        self.assertGreater(dash["diverted_kg"], 0)
+        self.assertGreater(dash["co2_avoided_kg"], 0)
+        self.assertTrue(dash["ward_scores"])
+        self.assertTrue(dash["circular_streams"])
+        self.assertIn("title", dash["citizen_level"])
 
     def test_offline_model_demo_endpoint(self):
         image_data = BytesIO()
@@ -97,7 +163,9 @@ class SwachhChainApiTests(unittest.TestCase):
             self.skipTest("Install the CPU PyTorch requirements to run real checkpoint inference.")
         self.assertTrue(info["ready"], info.get("error"))
         self.assertFalse(info["api_key_required"])
-        self.assertEqual(set(info["classes"]), {"Wet", "Dry", "Plastic", "Hazardous"})
+        self.assertEqual(len(info["classes"]), 4)
+        self.assertTrue({"Wet", "Dry", "Plastic"}.issubset(set(info["classes"])))
+        self.assertTrue({"Hazardous", "E-waste"} & set(info["classes"]))
 
         image_data = BytesIO()
         Image.new("RGB", (64, 64), (112, 142, 91)).save(image_data, format="JPEG")
@@ -109,7 +177,7 @@ class SwachhChainApiTests(unittest.TestCase):
     def test_rejects_bad_image_and_detects_tampering_without_mutation(self):
         bad = self.client.post(
             "/api/reports",
-            data={"lat": "28.36", "lng": "79.43"},
+            data={"lat": "19.0176", "lng": "72.8562"},
             files={"image": ("not-image.txt", b"nope", "text/plain")},
         )
         self.assertEqual(bad.status_code, 415)

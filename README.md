@@ -1,6 +1,6 @@
 # SwachhChain
 
-A focused, one-day hackathon build for citizen waste reporting, collector verification and a municipal hotspot dashboard.
+A SecureLoop hackathon build for citizen waste reporting, trusted collector verification, efficient pickups and circular-impact tracking.
 
 ## Run locally
 
@@ -29,6 +29,8 @@ Open the Vite URL printed in the terminal (normally `http://localhost:5173`). AP
 
 The bundled MobileNetV2 checkpoint runs locally with CPU PyTorch; no cloud AI service or API key is used. First setup downloads the CPU inference packages. Set `PUBLIC_APP_URL` to the deployed frontend URL to make QR codes phone-scannable.
 
+The dashboard also includes a clearly marked in-memory IoT-bin demo feed adapted from the PFA simulator. Pickup routes combine open reports with high-fill bins. OSRM road geometry is attempted without a key; the local 2-opt planner remains the fallback. To enable the PFA project's exact OR-Tools TSP solver, install optional `backend/requirements-routing.txt`.
+
 ## Optional free-tier deployment
 
 - **Frontend:** import `frontend/` as the Vercel project root; `vercel.json` handles the SPA route. Set `VITE_API_URL` to the public Render API URL in Vercel before building.
@@ -39,11 +41,13 @@ See [PLAN.md](PLAN.md) for the full folder analysis, architecture rationale, day
 
 See [MODEL_CARD.md](MODEL_CARD.md) for the bundled checkpoint's origin, labels, offline inference and known limits.
 
+To retrain for Wet/Dry/Plastic/E-waste on Kaggle and install the resulting checkpoint, follow [KAGGLE_TRAINING_GUIDE.md](KAGGLE_TRAINING_GUIDE.md).
+
 ## Current demo flow
 
 1. Open **AI model lab**, upload a real photo and compare the local model's class scores and review decision.
 2. Submit a waste photo with location; the same bundled MobileNetV2 predicts the report class.
 3. Switch to collector view and verify/collect the report.
-4. Check the municipal hotspot map, suggested pickup order, QR and tamper-evident ledger.
+4. Check the municipal hotspot map, simulated IoT bin feed, suggested pickup order, QR and tamper-evident ledger.
 
-The route shown is a straight-line nearest-neighbour estimate; it is not a road route.
+OSRM road routing is attempted without an API key; if unavailable, the local 2-opt planner shows a straight-line distance estimate. The IoT bins are simulated demo telemetry, not connected hardware.

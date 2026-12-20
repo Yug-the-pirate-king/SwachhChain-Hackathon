@@ -5,7 +5,7 @@
 | Existing folder | What is already here | Reuse in the hackathon build |
 |---|---|---|
 | `EcoIntellect-SwachhaNet/` | Next.js/React + Tailwind citizen and municipal screens; Express/Mongoose/MongoDB backend; separate FastAPI/PyTorch AI service; complaint uploads, workers, rewards, maps, dashboards, seed data and a 9 MB MobileNetV2 checkpoint. | Reuse the reporting/review/reward flow and bundle the trained checkpoint for local inference. Preserve its real four labels; do not map hazardous to e-waste. |
-| `PFA-Project-IoT/` | React/Vite + Tailwind, NestJS + TypeORM/PostgreSQL, MQTT simulation, driver/admin views, and a FastAPI OR-Tools vehicle-routing service. | Reuse the collector/driver workflow and route-optimization approach. Keep MQTT and PostgreSQL out of the day-one critical path. |
+| `PFA-Project-IoT/` | React/Vite + Tailwind, NestJS + TypeORM/PostgreSQL, MQTT fill-level simulator, driver/admin views, and a FastAPI OR-Tools vehicle-routing service. | Adapt its sensor-fill loop into a transparently labelled local demo feed, combine full bins with citizen pickup stops, and offer its OR-Tools TSP as an optional solver. Keep MQTT and PostgreSQL out of the day-one critical path. |
 | `Leaflet.heat/` | Standalone Leaflet heatmap plugin source, demo, tests and license. | Install the published `leaflet.heat` package; do not copy its source into the app. Pair with OpenStreetMap tiles. |
 | `TACO/` | COCO-formatted litter dataset, annotations, download scripts and Mask R-CNN research code. | Optional future training/evaluation data. Not required to run the demo; retain dataset attribution and license checks if used. |
 | `trash-detection-yolo-unet/` | YOLOv8 and U-Net notebooks, a small TACO experiment and reported moderate detection metrics; no deployable trained weights found. | Research reference only. It is not a production-ready four-class classifier or complete inference service. |
@@ -18,7 +18,7 @@ React + Vite + Tailwind ── JSON/multipart HTTP ── FastAPI
           │                                  ├── bundled local MobileNetV2 model
           └── Leaflet + OSM                  ├── SHA-256 append-only hash chain
                                              ├── local QR generation
-                                             └── nearest-neighbour pickup ordering
+                                              └── citizen + IoT-bin route planning
 ```
 
 The new `SwachhChain-Hackathon/` folder is intentionally additive. The five source folders above remain untouched. Keep one API and one database for the judge-ready flow; avoid MongoDB + Postgres + Redis + MQTT + separate AI and routing services in the first iteration.
@@ -29,7 +29,7 @@ The new `SwachhChain-Hackathon/` folder is intentionally additive. The five sour
 2. **Hour 1–2.5 — citizen path:** camera/file upload, location capture/manual coordinates, report creation, status and green credits.
 3. **Hour 2.5–4 — model + trust path:** run bundled MobileNetV2 locally; confidence-review gate; hash every report and status handover; add QR verification.
 4. **Hour 4–5.5 — operations:** municipal KPI/incident view, OSM hotspot map, collector verification and collection transitions.
-5. **Hour 5.5–6.5 — route/demo:** order open reports with a fast nearest-neighbour heuristic; show estimated route and distance. The estimate is straight-line distance, not road directions.
+5. **Hour 5.5–6.5 — route/demo:** combine open reports and simulated high-fill IoT bins; use optional OR-Tools, local 2-opt fallback and OSRM road geometry where available.
 6. **Hour 6.5–8 — hardening:** test upload/transition/ledger flows, responsive layout, seed/QR scan rehearsal and deploy if time permits.
 
 ## Free-tier and iteration rules
@@ -42,7 +42,7 @@ The new `SwachhChain-Hackathon/` folder is intentionally additive. The five sour
 
 ## Deliberately deferred
 
-Real login/RBAC, persistent cloud image storage, production moderation, retraining on a curated city dataset (especially e-waste and non-waste classes), IoT/MQTT, multi-truck capacity constraints, road-network routing (OSRM), OR-Tools exact optimization, push notifications and long-term analytics. These are follow-ups, not blockers for the citizen → collector → municipal demo.
+Real login/RBAC, persistent cloud image storage, production moderation, retraining on a curated city dataset (especially non-waste examples), physical IoT/MQTT hardware, multi-truck capacity constraints, city-specific road-network routing, push notifications and long-term analytics. These are follow-ups, not blockers for the citizen → collector → municipal demo.
 
 ## Acceptance checks
 
