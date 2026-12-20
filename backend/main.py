@@ -1,20 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import json
 import math
 import os
-import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 import qrcode
 from dotenv import load_dotenv
@@ -24,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 
+from classifier import classify_image, model_info
 from ledger import GENESIS_HASH, block_hash, verify_blocks
 
 load_dotenv()
@@ -45,7 +42,7 @@ app.add_middleware(
 )
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
-CATEGORIES = {"Wet", "Dry", "Plastic", "E-waste"}
+CATEGORIES = {"Wet", "Dry", "Plastic", "Hazardous", "E-waste"}
 VALID_STATUSES = {"reported", "verified", "collected"}
 STATUS_NEXT = {"reported": "verified", "verified": "collected", "collected": None}
 DEMO_POINTS = [
@@ -55,7 +52,7 @@ DEMO_POINTS = [
     ("E-waste", 28.3548, 79.4352, "Discarded electronics by the park"),
     ("Plastic", 28.3772, 79.4246, "Plastic bottles along the main road"),
     ("Wet", 28.3593, 79.4421, "Organic waste pickup missed"),
-    ("Dry", 28.3498, 79.4259, "Construction and dry waste"),
+    ("Hazardous", 28.3498, 79.4259, "Broken glass and scrap metal near the site"),
     ("Plastic", 28.3695, 79.4470, "Dumping reported near the canal"),
 ]
 
@@ -154,9 +151,9 @@ def init_db() -> None:
                         report_id,
                         "Meena Shah",
                         category,
-                        0.91 if index % 2 else 0.87,
+                        None,
                         source,
-                        8.0 + (index * 2.5),
+                        0.0,
                         lat,
                         lng,
                         status,
@@ -185,7 +182,10 @@ def fetch_blocks(connection: sqlite3.Connection) -> list[dict]:
 
 def clean_category(value: object) -> str:
     text = str(value or "").strip().lower().replace("_", "-")
-    aliases = {"organic": "Wet", "wet waste": "Wet", "paper": "Dry", "general": "Dry", "e waste": "E-waste", "ewaste": "E-waste"}
+    aliases = {
+        "organic": "Wet", "wet waste": "Wet", "paper": "Dry", "general": "Dry",
+        "hazardous waste": "Hazardous", "e waste": "E-waste", "ewaste": "E-waste",
+    }
     if text in aliases:
         return aliases[text]
     for category in CATEGORIES:
@@ -194,47 +194,29 @@ def clean_category(value: object) -> str:
     return "Dry"
 
 
-def gemini_classify(image: bytes, mime: str) -> dict | None:
-    key = os.getenv("GEMINI_API_KEY")
-    if not key:
-        return None
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    prompt = (
-        "Inspect this uploaded street/city image for waste. Return only JSON with keys "
-        "is_waste (boolean), category (Wet, Dry, Plastic, or E-waste), confidence (0 to 1), "
-        "volume_l (non-negative number estimate). Reject clean/non-waste images with is_waste=false. "
-        "Use a conservative confidence; volume is a rough visual estimate, not a measurement."
-    )
-    body = {
-        "contents": [{
-            "parts": [
-                {"text": prompt},
-                {"inline_data": {"mime_type": mime, "data": base64.b64encode(image).decode("ascii")}},
-            ]
-        }],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+async def read_image_upload(image: UploadFile) -> tuple[bytes, str]:
+    mime = (image.content_type or "").lower()
+    formats = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
+    if mime not in formats:
+        raise HTTPException(status_code=415, detail="Upload a JPG, PNG or WEBP image.")
+    contents = await image.read(8 * 1024 * 1024 + 1)
+    if not contents or len(contents) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Image must be between 1 byte and 8 MB.")
+    signatures = {
+        "image/jpeg": contents.startswith(b"\xff\xd8\xff"),
+        "image/png": contents.startswith(b"\x89PNG\r\n\x1a\n"),
+        "image/webp": len(contents) > 12 and contents[:4] == b"RIFF" and contents[8:12] == b"WEBP",
     }
-    request = Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    if not signatures[mime]:
+        raise HTTPException(status_code=400, detail="The file contents do not match the selected image type.")
     try:
-        with urlopen(request, timeout=20) as response:
-            result = json.loads(response.read().decode("utf-8"))
-        text = result["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip())
-        return {
-            "is_waste": bool(parsed.get("is_waste", False)),
-            "category": clean_category(parsed.get("category")),
-            "confidence": max(0.0, min(1.0, float(parsed.get("confidence", 0.0)))),
-            "volume_l": max(0.0, min(500.0, float(parsed.get("volume_l", 0.0)))),
-            "source": f"Gemini {model}",
-        }
-    except (HTTPError, URLError, TimeoutError, KeyError, ValueError, TypeError, IndexError, json.JSONDecodeError):
-        # The report is retained for human review if the optional service is unavailable.
-        return None
+        with Image.open(BytesIO(contents)) as uploaded_image:
+            if uploaded_image.format != formats[mime]:
+                raise HTTPException(status_code=400, detail="The file contents do not match the selected image type.")
+            uploaded_image.verify()
+    except (UnidentifiedImageError, OSError):
+        raise HTTPException(status_code=400, detail="The uploaded image is invalid or unreadable.")
+    return contents, mime
 
 
 def haversine_m(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -257,7 +239,31 @@ def root() -> dict:
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok", "database": "sqlite", "gemini_enabled": bool(os.getenv("GEMINI_API_KEY"))}
+    return {
+        "status": "ok",
+        "database": "sqlite",
+        "local_model_checkpoint": classifier_checkpoint_exists(),
+        "api_key_required": False,
+    }
+
+
+def classifier_checkpoint_exists() -> bool:
+    return (ROOT / "models" / "waste_classifier" / "best_model.pth").is_file()
+
+
+@app.get("/api/model/info")
+def get_model_info() -> dict:
+    return model_info()
+
+
+@app.post("/api/model/predict")
+async def demo_model_predict(image: UploadFile = File(...)) -> dict:
+    contents, _ = await read_image_upload(image)
+    try:
+        result = await asyncio.to_thread(classify_image, contents)
+        return {"prediction": result, "model": model_info()}
+    except (RuntimeError, FileNotFoundError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
 
 
 @app.get("/api/reports")
@@ -275,49 +281,27 @@ async def create_report(
     image: UploadFile = File(...),
     lat: float = Form(...),
     lng: float = Form(...),
+    volume_l: float = Form(0.0),
     citizen: str = Form("Meena Shah"),
     description: str = Form(""),
     selected_category: str = Form(""),
 ) -> dict:
     if not (-90 <= lat <= 90 and -180 <= lng <= 180):
         raise HTTPException(status_code=422, detail="Latitude or longitude is out of range.")
-    mime = (image.content_type or "").lower()
-    if mime not in {"image/jpeg", "image/png", "image/webp"}:
-        raise HTTPException(status_code=415, detail="Upload a JPG, PNG or WEBP image.")
-    contents = await image.read()
-    if not contents or len(contents) > 8 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Image must be between 1 byte and 8 MB.")
-    signatures = {
-        "image/jpeg": contents.startswith(b"\xff\xd8\xff"),
-        "image/png": contents.startswith(b"\x89PNG\r\n\x1a\n"),
-        "image/webp": len(contents) > 12 and contents[:4] == b"RIFF" and contents[8:12] == b"WEBP",
-    }
-    if not signatures[mime]:
-        raise HTTPException(status_code=400, detail="The file contents do not match the selected image type.")
+    if not (0 <= volume_l <= 500):
+        raise HTTPException(status_code=422, detail="Volume estimate must be between 0 and 500 litres.")
+    contents, mime = await read_image_upload(image)
     try:
-        with Image.open(BytesIO(contents)) as uploaded_image:
-            expected_format = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}[mime]
-            if uploaded_image.format != expected_format:
-                raise HTTPException(status_code=400, detail="The file contents do not match the selected image type.")
-            uploaded_image.verify()
-    except (UnidentifiedImageError, OSError):
-        raise HTTPException(status_code=400, detail="The uploaded image is invalid or unreadable.")
-
-    prediction = await asyncio.to_thread(gemini_classify, contents, mime)
-    if prediction and not prediction["is_waste"]:
-        raise HTTPException(status_code=422, detail="This image does not appear to show waste. Please submit a waste photo.")
-    if prediction:
-        category = prediction["category"]
-        confidence = prediction["confidence"]
-        volume_l = prediction["volume_l"]
-        source = prediction["source"]
-        status = "reported"
-    else:
-        category = clean_category(selected_category) if selected_category else "Dry"
-        confidence = None
-        volume_l = 0.0
-        source = "manual review (AI not configured or unavailable)"
-        status = "reported"
+        prediction = await asyncio.to_thread(classify_image, contents)
+    except (RuntimeError, FileNotFoundError) as error:
+        raise HTTPException(status_code=503, detail=f"Local classifier unavailable: {error}") from error
+    predicted_category = prediction["category"]
+    category = clean_category(selected_category) if selected_category else predicted_category
+    confidence = prediction["confidence"]
+    source = prediction["source"]
+    if selected_category and category != predicted_category:
+        source += f" · citizen override from {predicted_category}"
+    status = "reported"
 
     safe_ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}[mime]
     filename = f"{uuid.uuid4().hex}{safe_ext}"
@@ -345,13 +329,20 @@ async def create_report(
                 "source": source,
                 "lat": lat,
                 "lng": lng,
+                "volume_l": volume_l,
                 "description": description[:500],
                 "image_sha256": hashlib.sha256(contents).hexdigest(),
+                "model_probabilities": prediction["probabilities"],
             },
         )
         row = db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
         credits = db.execute("SELECT points FROM credits WHERE citizen = ?", (name,)).fetchone()["points"]
-    return {"report": row_to_report(row), "credits_earned": 10, "credit_balance": credits}
+    return {
+        "report": row_to_report(row),
+        "prediction": prediction,
+        "credits_earned": 10,
+        "credit_balance": credits,
+    }
 
 
 @app.patch("/api/reports/{report_id}/status")

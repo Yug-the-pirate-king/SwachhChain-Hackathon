@@ -14,6 +14,12 @@ export const api = {
   reports: (status) => request(`/api/reports${status ? `?status=${status}` : ""}`),
   dashboard: () => request("/api/dashboard"),
   ledger: () => request("/api/ledger"),
+  modelInfo: () => request("/api/model/info"),
+  predict: (file) => {
+    const form = new FormData();
+    form.append("image", file);
+    return request("/api/model/predict", { method: "POST", body: form });
+  },
   tamperDemo: () => request("/api/ledger/tamper-demo", { method: "POST" }),
   optimize: () => request("/api/routes/optimize", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
   setStatus: (id, status) => request(`/api/reports/${id}/status`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }),
